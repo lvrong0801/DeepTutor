@@ -20,14 +20,9 @@ description: 根据测试计划与结构化用例生成 python+playwright+pytest
   2. 同步 MinIO 成果物（WEB_TEST_SCRIPT）
   3. 登记/更新用例库 WebTest 记录（返回 `web_test_id`，后续用 `run_webtest_suite` 执行）
 
-**保存协议（新建 vs 整套重建 vs 局部修改）**：
-- **新建脚本**（第一次保存）→ 不带 `expected_version`，直接保存。
-- **用户明确要求重新探索并整套重建、重新生成并覆盖旧脚本或替换全部成果** → 默认行为 = **整份替换当前完整计划、用例集与脚本**，不要再提示“不要覆盖”或另行询问。单独的“重新探索/复核页面/继续”不满足此条件，已有脚本先按 orchestrator 直接执行。先 `get_artifact_content` 读取现脚本并取得 `content_version`，用 `download_web_script(script_id=<脚本附件ID>, filename="rebuild-backup")` 留存旧稿；完整计划、完整用例集和完整脚本均基于真实探索结果生成。按留存旧稿 → 整体保存新稿 → `run_webtest_suite` 正式执行 → 核对结果 → 验证成果物的顺序交付。
-- **已有脚本执行通过 / 再次复核** → 不进入 generator，先读成果；没有 ID 时 `find_web_test(sub_function_id=...)`，再 `run_webtest_suite(web_test_id=...)`。不重写计划/用例/脚本，也不为取 `web_test_id` 保存；真实执行通过就是页面复核证据。
-- **局部修改已有脚本** → 只使用真实失败与 ARIA 证明的元素/交互变化；先 `get_artifact_content(attachment_id=...)` 拿到 `content_version`，保存时传 `expected_version=<该值>`，只合并被修复的部分，保留其他有效用例。仅为重跑或获取 `web_test_id` 不准重存脚本；若返回 `script_version_conflict`，重新读取最新稿并合并自己的局部修复，再用新版本保存，**不得直接用旧稿覆盖**或绕过版本保护。
-- **增量新增案例** → 读取当前完整计划、案例与脚本，只探索新增交互并合并新案例，保留全部仍有效用例及共享前置。不能把“新增案例”当整套重建，也不能重放已有登录步骤来替代 fixture/helper。保存使用最新 `expected_version`。
-- **整套重建同样受版本保护** → 保存时传读取到的 `expected_version`。若返回 `script_version_conflict`，读取并留存最新稿，核对其是否包含本场景之外的意外改动，确认完整新稿仍满足重建要求后，以新版本重试；不得使用旧版本号强行覆盖。
-- **替换边界** → 当前计划/用例用完整新集覆盖，旧 `test_*.py` 由 `save_web_test_script` 正常替换。不得为了“重新生成”调用 `clear_web_sub_function_artifacts`、清空目录、删除场景定义、其他角色成果或历史运行/报告；那些操作另有预览及确认边界。业务失败如实随结果登记，不得用 skip/弱断言掩盖。
+**保存协议（新建 vs 修改）**：
+- **新建脚本**（第一次保存）→ 不带 `expected_version`，直接保存
+- **修改已有脚本** → 必须先 `get_artifact_content(attachment_id=...)` 拿到 `content_version`，保存时传 `expected_version=<该值>`；若返回 `script_version_conflict`，重新读取最新内容、合并修改、用新版本再保存，不得直接用旧稿覆盖
 
 ## 🚫 硬性约束
 
@@ -35,7 +30,7 @@ description: 根据测试计划与结构化用例生成 python+playwright+pytest
 2. **禁止自己启动浏览器**：`page`、`base_url` 由 workspace/webtest/conftest.py 夹具注入
 3. **禁止写 class**：一律函数式 `def test_xxx(page, base_url): ...`
 4. **禁止硬编码等待**：不要 `time.sleep()` / `page.wait_for_timeout()`
-5. **套件必须独立可重跑**：公共登录和准备允许通过既有共享 fixture/helper 注入，不能把 Agent 临时会话或自然语言依赖当作 setup；单个测试函数也不需重复登录。
+5. **脚本必须自包含**：一个文件可独立跑通（需要的登录等前置步骤直接写在测试函数开头）
 
 ## 生成流程
 
@@ -52,7 +47,6 @@ description: 根据测试计划与结构化用例生成 python+playwright+pytest
 
 ### 第 2 步：处理前置条件（fixture + yield）
 
-- 先按 **prerequisite** skill 将场景声明与真实 fixture/helper 对齐：依赖成功案例不能只留文字，必须落到共享可执行实现。已有模型广场场景优先复用 `utils.super_admin_session`；
 - 需要登录/测试数据：**一律走共享 helper 的跨套件登录态缓存**,不要手写登录/缓存逻辑——
   `backend/workspace/webtest/utils/auth_state.py` 已就位(generator 直接 import,探测/回写/429-skip 全封装):
   ```python
@@ -165,8 +159,6 @@ def test_<场景英文标识>(logged_in_page, base_url):
 
 ### 第 4 步：保存
 
-整套重建不得只替换某几个片段：计划是全量设计稿，`test_cases` 是完整新数组，`script_content` 是完整可运行 Python 套件；不要保留上次生成遗留而未被新探索核实的测试函数。先留存旧脚本，再通过正常保存入口替换，不能用先删除成果的方式制造“新建”来绕过版本保护。
-
 ```python
 save_web_test_script(
     sub_function_id="<子功能ID>",
@@ -178,7 +170,7 @@ save_web_test_script(
 # 返回 web_test_id / suite_info —— 转告用户并可用于 run_webtest_suite 试跑
 ```
 
-保存后必须立即 `run_webtest_suite(web_test_id=...)` 正式试跑并核对逐用例结果；已保存同一稿的重跑复用该 `web_test_id`，不要再保存一次。整套重建须报告旧稿留存位置、替换的当前计划/用例/脚本和真实通过/失败数。
+保存后建议立即 `run_webtest_suite(web_test_id=...)` 试跑一次验证。
 
 ## 定位器推导（计划中缺失时）
 
