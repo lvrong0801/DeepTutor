@@ -152,7 +152,6 @@ def main() -> int:
     parser.add_argument("--prepare-only", action="store_true")
     parser.add_argument("--convert-only", action="store_true")
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--sizes-only", action="store_true", help="仅执行五个图片尺寸档")
     args = parser.parse_args()
     work = Path(args.work_dir).resolve()
     if args.convert_only:
@@ -162,9 +161,6 @@ def main() -> int:
         print(f"MM_PERF_RESULTS={work / 'vision_results.json'}")
         return 0
     manifest = prepare(work, args.remote_root)
-    if args.sizes_only:
-        manifest["cases"] = [case for case in manifest["cases"] if case["scenario"].startswith("SIZE-")]
-        _json_write(work / "manifest.json", manifest)
     if args.prepare_only:
         print(f"prepared={len(manifest['cases'])}; work={work}")
         return 0
