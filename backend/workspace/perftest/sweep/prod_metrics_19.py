@@ -64,23 +64,16 @@ def from_evalscope(t):
       Req Throughput      = flat.rps           (shard rps 求和)
       Total Throughput    = flat.total_tok_s   (shard 求和)
       Output Throughput   = flat.tok_s         (shard 求和)
-      Avg Latency/TTFT/TPOT/ITL = flat 原始样本均值
-      percentiles p50/p95/p99   = 逐请求原始库合并后的全局分位
+      Avg Latency/TTFT/TPOT/ITL = flat 加权平均
+      percentiles p50/p95/p99   = flat 各分位 max (保守口径)
     """
-    m = t.get("metrics") or {}
-    pp = t.get("percentiles") or []
-    full = t.get("flat") or {}
-    fl = dict(full)
-    steady = t.get("steady") or {}
-    use_steady = bool(t.get("use_steady") and steady
-                      and not steady.get("insufficient_window"))
-    if use_steady:
-        fl.update({k: v for k, v in steady.items() if v is not None})
+    m, fl = t.get("metrics") or {}, t.get("flat") or {}
+    pp = t.get("percentiles")
     is_merged = bool(t.get("multi_key"))
 
-    if is_merged or use_steady:
+    if is_merged:
         # 多 shard 合并档: 全用 flat(已 merged)
-        total = fl.get("requests") if use_steady else fl.get("total_requests")
+        total = fl.get("total_requests")
         failed = fl.get("failed_requests") or 0
         success = (total - failed) if total is not None else None
         err = fl.get("error_rate")
@@ -88,7 +81,7 @@ def from_evalscope(t):
         # flat 单位都是 ms / s. 注意 lat_avg_ms 不在 flat,只有 p50/p95/p99_ms;
         # 由 ttft_avg_ms + tpot_avg_ms * avg_out_tokens 反推 lat 也行,但不可靠,
         # 所以 flat 缺啥就用 None(显示 —)
-        lat_avg_ms = fl.get("lat_avg_ms", fl.get("avg_lat_ms"))
+        lat_avg_ms = fl.get("lat_avg_ms")  # merged 无此字段 → None
         p50_ms = fl.get("p50_ms")
         p95_ms = fl.get("p95_ms")
         p99_ms = fl.get("p99_ms")
@@ -99,16 +92,11 @@ def from_evalscope(t):
         out_avg = fl.get("avg_out_tokens")
         out_tok_s = fl.get("tok_s")
         dur = fl.get("test_duration_s")
-        out_total = fl.get("out_tok_total")
-        if out_total is None and out_tok_s and dur:
-            out_total = out_tok_s * dur
+        out_total = (out_tok_s * dur) if (out_tok_s and dur) else None
         tok_s_total = fl.get("total_tok_s")
         gen_rate = (out_avg / (lat_avg_ms / 1000.0)) if (out_avg and lat_avg_ms) else None
         # KV 命中率: merged 时 metrics 是单 shard,可近似
-        # 稳态档禁止复用全窗 metrics 中的 KV 命中率，必须与同一有效窗保持一致。
-        kv = (fl.get("kv_cache_hit_pct") if use_steady else
-              (m.get("KV Cache Hit Rate (%)") if m.get("KV Cache Hit Rate (%)") is not None
-               else fl.get("kv_cache_hit_pct")))
+        kv = m.get("KV Cache Hit Rate (%)") or fl.get("kv_cache_hit_pct")
         return [
             total, success, failed, err,
             rps,
@@ -158,11 +146,6 @@ def from_evalscope(t):
 def from_agent(t):
     """agent_c*.json -> [值(与 SPEC 等长)]; 缺字段退化或 None"""
     fl = t.get("flat") or {}
-    steady = t.get("steady") or {}
-    if t.get("use_steady"):
-        if not steady or steady.get("insufficient_window"):
-            raise ValueError("Agent 报告要求有效窗，但该档没有完整 steady 数据")
-        fl = steady
     n = fl.get("requests")
     failed = fl.get("errors")
     success = (n - failed) if (n is not None and failed is not None) else None
