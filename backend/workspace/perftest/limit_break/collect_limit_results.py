@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import base64
 import contextlib
 import io
@@ -16,15 +15,14 @@ from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-# 正式 deliverables 在项目根 output/；ROOT.parent 才是 workspace/。
-WORKSPACE = ROOT.parents[2] if len(ROOT.parents) > 2 else ROOT
+WORKSPACE = ROOT.parents[2]
 sys.path.insert(0, str(ROOT))
 from creds import ssh_client, sudo_exec  # noqa: E402
 sys.path.insert(0, str(HERE / "runtime"))
 import grafana_embed as g  # noqa: E402
 import validate_tier as vt  # noqa: E402
 
-REMOTE_ROOT = os.environ.get("LIMIT_RESULTS_ROOT", "/root/perftest/all_v2/results_kimi_pro_fixed_io_20261123")
+REMOTE_ROOT = "/root/perftest/all_v2/results_limit_break_20261117"
 MODEL_GROUP = {"DS": "DS", "KIMI": "KIMI", "KIMI_PRO": "KIMI_PRO"}
 SENTINEL = "__PROCS__"
 
@@ -40,8 +38,6 @@ def gpu_card_means(js: dict, metric: str) -> int:
 
 def probe(cli, cmd: str) -> str:
     """现有授权执行接口；调用方需先 shlex.quote 所有外部参数。"""
-    if cli is None:
-        raise ValueError("原库回验需要已连接的压测机只读 SSH 会话")
     i, o, e = sudo_exec(cli, "sudo -n bash -c " + shlex.quote(cmd), timeout=45)
     out, err = o.read(), e.read()
     if o.channel.recv_exit_status() != 0:
@@ -55,23 +51,8 @@ def model_scope(sid: str) -> str | None:
 
 
 
-RECOVERY_PATTERN = r"(?:__token_v(?:1|2)_)?"
-
-
-def is_recovered_name(name: str) -> bool:
-    return PurePosixPath(name).name.startswith(("__token_v1_", "__token_v2_"))
-
-
-def recovered_read_candidate(target: PurePosixPath) -> PurePosixPath:
-    for prefix in ("__token_v2_", "__token_v1_"):
-        candidate = target.parent / (prefix + target.name)
-        if candidate.as_posix() == target.as_posix():
-            return candidate
-    return target.parent / ("__token_v2_" + target.name)
-
-
 def result_concurrency(name: str) -> int:
-    match = re.fullmatch(RECOVERY_PATTERN + r"(?:agent_)?c(\d+)(?:\.k\d+)?\.json", PurePosixPath(name).name)
+    match = re.fullmatch(r"(?:__token_v1_)?(?:agent_)?c(\d+)(?:\.k\d+)?\.json", PurePosixPath(name).name)
     if not match:
         raise ValueError(f"非档位结果文件名: {name}")
     return int(match[1])
@@ -114,11 +95,10 @@ def sid_group(sid: str) -> str | None:
 def recovered_source_name(name: str) -> tuple[PurePosixPath, list[PurePosixPath]]:
     """保留可推导的来源候选；聚合恢复件还必须读取 raw_result_files。"""
     rel = PurePosixPath(name)
-    from repair_token_evidence import strip_recovery_prefix
-    basename, prefix = strip_recovery_prefix(rel.name)
-    if prefix is None:
+    from repair_token_evidence import PREFIX
+    if not rel.name.startswith(PREFIX):
         return rel, [rel]
-    bare = rel.with_name(basename)
+    bare = rel.with_name(rel.name[len(PREFIX):])
     if bare.name.endswith(".k0.json"):
         raise ValueError("派生恢复结果必须使用 canonical c{n}.json 名，不冒充 .k0 原件")
     return bare, [bare, bare.with_name(bare.stem + ".k0.json")]
@@ -135,10 +115,10 @@ def select_result_paths(names: list[str]) -> list[PurePosixPath]:
     for rel in paths:
         if len(rel.parts) != 2 or sid_group(rel.parts[0]) is None:
             continue
-        match = re.fullmatch(RECOVERY_PATTERN + r"(?:agent_)?c\d+(?:\.k\d+)?\.json", rel.name)
-        if not match or re.match(r"__token_v(?:1|2)_agent_", rel.name):
+        match = re.fullmatch(r"(?:__token_v1_)?(?:agent_)?c\d+(?:\.k\d+)?\.json", rel.name)
+        if not match or rel.name.startswith("__token_v1_agent_"):
             continue
-        basename = re.sub(r"^__token_v(?:1|2)_", "", rel.name)
+        basename = rel.name.removeprefix("__token_v1_")
         key = rel.parent / (basename.split(".k", 1)[0].removesuffix(".json") + ".json")
         by_tier.setdefault(key, []).append(rel)
     missing = [key for key, sources in by_tier.items()
@@ -190,7 +170,7 @@ def canonical_result_path(plan: dict, conc: int, tier: Path) -> Path:
     """只用于本地镜像映射，不能据此复制或修改远端原始文件。"""
     from repair_token_evidence import original_and_recovery
     direct, recovered = original_and_recovery(plan, conc)
-    return recovered if is_recovered_name(tier.name) else direct
+    return recovered if tier.name.startswith("__token_v1_") else direct
 
 
 def canonical_result_concurrency(name: str) -> int:
@@ -237,8 +217,8 @@ def load_remote_tier(cli, sid: str, conc: int, rel: PurePosixPath) -> tuple[dict
     tier_path = f"{REMOTE_ROOT}/{rel.as_posix()}"
     raw = probe(cli, f"cat -- {shlex.quote(plan_path)}; printf '\\n__RESULT__\\n'; cat -- {shlex.quote(tier_path)}")
     plan, result = plan_for_result(sid, conc, raw)
-    if result.get("concurrency_contract") != vt.result_contract(plan):
-        raise ValueError(f"{sid} c{conc}: 与计划不匹配的统计合同，保留远端证据但不纳入本轮")
+    if result.get("concurrency_contract") != vt.CONTRACT:
+        raise ValueError(f"{sid} c{conc}: 非 {vt.CONTRACT}，保留远端证据但不纳入本轮")
     if result["sid"] != plan["sid"] or int(result["concurrency"]) != conc:
         raise ValueError(f"{sid} c{conc}: 计划/结果 SID 或并发不一致")
     return plan, result, validate_local(plan, result)
@@ -324,35 +304,11 @@ def verify_recovery_sources(cli, plan: dict, sid: str, paths: list[str],
     """返回前逐一回读所有原始来源，SHA 或来源身份任一不符即拒绝。"""
     if not result.get("token_recovery"):
         return
-    from repair_token_evidence import CLOSED_DATASET_SOURCE
-    if (result["token_recovery"].get("source") == CLOSED_DATASET_SOURCE
-            and is_recovered_name(selected.name)):
-        # This source is a derived receipt, not fabricated original-completion JSON.
-        monitor = result.get("steady") or {}
-        if (monitor.get("time_origin") != "runner_dispatch_log_aligned_to_sqlite_min_start"
-                or not (result["token_recovery"].get("dispatch") or {}).get("queue_progress_log")):
-            raise ValueError("闭合原库恢复缺原始墙钟证明；保留原时间轴，但不送事后 Grafana 映射")
-        # A full source-side SHA/SQLite replay remains mandatory. Lightweight
-        # identity/contract checks here never replace this remote final receipt.
-        command = (
-            "/root/perftest/venv-evalscope/bin/python -c " + shlex.quote(
-                "import json,sys;from pathlib import Path;sys.path.insert(0,"
-                "'/root/perftest/all_v2/bin');import repair_token_evidence as r;"
-                "p=json.loads(Path(sys.argv[1]).read_text());"
-                "ok,out=r.validate_recovered(p,Path(sys.argv[2]));"
-                "assert ok,'原 SQLite SHA 及双窗重放失败'")
-            + " " + shlex.quote(f"/root/perftest/all_v2/plans/{MODEL_GROUP[sid.split('-')[1]]}/{sid}.json")
-            + " " + shlex.quote(f"{REMOTE_ROOT}/{sid}/{selected.name}"))
-        verify = json.loads(probe(cli, command))
-        if verify != {"valid": True, "sid": sid,
-                      "concurrency": int(result["concurrency"])}:
-            raise ValueError("闭合原库原机回读的 SID/并发或完整性不一致")
-        return
     import hashlib
     import repair_token_evidence as repair
     provenance = result["token_recovery"]
     aggregate = provenance.get("source") == "closed_actual_source_results_and_consistent_sqlite"
-    if aggregate and is_recovered_name(selected.name):
+    if aggregate and selected.name.startswith("__token_v1_"):
         raise ValueError("多分片恢复件必须使用 canonical c{n}.json 文件名")
     sources = provenance.get("raw_evidence", {}).get("sources") or []
     if aggregate and len(sources) < 2:
@@ -400,7 +356,7 @@ def collect(args) -> dict:
             records, record_errors = [], []
             cmd = (
                 f"find {shlex.quote(REMOTE_ROOT)} -maxdepth 2 -type f "
-                r"-regextype posix-extended -regex '.*/(__token_v(1|2)_)?(agent_)?c[0-9]+(\.k[0-9]+)?\.json' -print; "
+                r"-regextype posix-extended -regex '.*/(__token_v1_)?(agent_)?c[0-9]+(\.k[0-9]+)?\.json' -print; "
                 f"printf '\\n{SENTINEL}\\n'; "
                 "pgrep -af 'limit_break_run.sh (DS|KIMI|KIMI_PRO)$' || true"
             )
@@ -420,11 +376,8 @@ def collect(args) -> dict:
                 sid = target_rel.parts[0]
                 try:
                     read_rel = target_rel
-                    recovery_rel = next((target_rel.parent / (prefix + target_rel.name)
-                                         for prefix in ("__token_v2_", "__token_v1_")
-                                         if (target_rel.parent / (prefix + target_rel.name)).as_posix()
-                                         in relative_set), None)
-                    if target_rel.as_posix() not in relative_set and recovery_rel is not None:
+                    recovery_rel = target_rel.parent / ("__token_v1_" + target_rel.name)
+                    if target_rel.as_posix() not in relative_set and recovery_rel.as_posix() in relative_set:
                         read_rel = recovery_rel
                     target = args.out / "results" / Path(*bare_rel.parts)
                     plan, result, errors = load_remote_tier(
