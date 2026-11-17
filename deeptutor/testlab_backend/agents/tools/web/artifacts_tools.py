@@ -20,7 +20,6 @@ Web 测试成果物管理工具
 import json
 import io
 import os
-import asyncio
 from uuid import UUID, uuid4
 from typing import Optional
 from datetime import datetime, timezone
@@ -36,10 +35,6 @@ from deeptutor.testlab_backend.models.web_test import WebTest, WebTestRun
 from deeptutor.testlab_backend.config.minio_client import MinIOClient
 from deeptutor.testlab_backend.config.database import async_session_factory
 from deeptutor.testlab_backend.config.settings import settings
-from deeptutor.testlab_backend.agents.web_mcp.tools.test_artifacts_tools import (
-    _html_report_bytes,
-    _invalid_html_report,
-)
 
 
 def _resolve_workspace_path(file_path: str) -> Path:
@@ -279,12 +274,6 @@ async def save_web_test_cases(
     Returns:
         dict: 包含 attachment_id 和 file_path 的字典
     """
-    from deeptutor.testlab_backend.agents.web_mcp.tools.test_artifacts_tools import (
-        _validate_complete_test_cases,
-    )
-    invalid = _validate_complete_test_cases(test_cases)
-    if invalid is not None:
-        return invalid
     # 验证 sub_function_id 是否为有效的 UUID
     try:
         sub_function_uuid = UUID(sub_function_id)
@@ -566,19 +555,13 @@ async def save_web_test_report(
     Args:
         test_run_id: 测试运行 ID
         report_path: 报告文件路径（可选）
-        report_content: 报告内容（UTF-8 HTML，不接受 JUnit XML 或 JSON），可选
+        report_content: 报告内容（HTML/JSON），可选
         screenshots: 截图文件路径列表，可选
         project_identifier: 项目标识符
 
     Returns:
         dict: 包含 attachment_id 和 file_path 的字典
     """
-    if report_path and report_content:
-        return {"success": False, "code": "report_input_conflict",
-                "error": "report_path 与 report_content 只能提供一项，本次未上传或修改运行记录"}
-    if (report_path or report_content) and not project_identifier:
-        return {"success": False, "code": "report_project_mismatch",
-                "error": "保存报告必须显式提供运行所属的项目标识，本次未上传或修改运行记录"}
     # 验证 test_run_id 是否为有效的 UUID
     try:
         run_uuid = UUID(test_run_id)
@@ -606,54 +589,34 @@ async def save_web_test_report(
             if report_path:
                 try:
                     report_file = _resolve_workspace_path(report_path)
-                    if not report_file.is_file():
+                    if not report_file.exists():
                         return {"error": f"Report file not found: {report_path}"}
-                    report_bytes = _html_report_bytes(report_file.read_bytes())
+                    report_content = report_file.read_text(encoding='utf-8')
                 except Exception as e:
-                    return {"success": False, "error": f"Failed to read report file: {str(e)}"}
-            else:
-                report_bytes = _html_report_bytes(report_content.encode('utf-8'))
-            if report_bytes is None:
-                return _invalid_html_report()
+                    return {"error": f"Failed to read report file: {str(e)}"}
 
-            from deeptutor.testlab_backend.models.project import Project
-            project = await session.get(Project, test_run.project_id)
-            if project is None or (project_identifier and project.identifier != project_identifier):
-                return {"success": False, "code": "report_project_mismatch",
-                        "error": "报告项目与运行所属项目不符，本次未上传或修改运行记录"}
-            # Never reuse the legacy report.html key, which may contain XML.
-            report_object_name = f"web-tests/{project.identifier}/runs/{test_run_id}/report-allure.html"
-            try:
-                await asyncio.to_thread(
-                    MinIOClient.upload_bytes,
-                    object_name=report_object_name,
-                    data=report_bytes,
-                    content_type="text/html; charset=utf-8",
-                )
-            except Exception as error:
-                await session.rollback()
-                return {"success": False, "code": "report_storage_failed",
-                        "error": f"HTML 报告归档失败：{error}；本次未修改运行报告指针"}
-            existing_stmt = select(Attachment).where(
-                Attachment.entity_type == AttachmentEntityType.WEB_TEST_REPORT,
-                Attachment.entity_id == run_uuid,
-                Attachment.object_name == report_object_name,
+            report_bytes = report_content.encode('utf-8')
+            report_object_name = f"web-tests/{project_identifier}/runs/{test_run_id}/report.html"
+
+            MinIOClient.upload_bytes(
+                object_name=report_object_name,
+                data=report_bytes,
+                content_type="text/html"
             )
-            attachment = (await session.execute(existing_stmt)).scalar_one_or_none()
-            if attachment is None:
-                attachment = Attachment(
-                    entity_type=AttachmentEntityType.WEB_TEST_REPORT,
-                    entity_id=run_uuid,
-                    project_id=test_run.project_id,
-                    file_name=f"test-report-{test_run.identifier}.html",
-                    object_name=report_object_name,
-                    created_by="web-agent",
-                )
-                session.add(attachment)
-            attachment.file_size = len(report_bytes)
-            attachment.content_type = "text/html; charset=utf-8"
-            attachment.description = f"Web 测试运行 {test_run.identifier} 的 HTML 报告"
-            attachment.updated_at = datetime.now(timezone.utc)
+
+            # 创建报告附件记录
+            attachment = Attachment(
+                entity_type=AttachmentEntityType.WEB_TEST_REPORT,
+                entity_id=run_uuid,
+                project_id=test_run.project_id,
+                file_name=f"test-report-{test_run.identifier}.html",
+                file_size=len(report_bytes),
+                content_type="text/html",
+                object_name=report_object_name,
+                description=f"Web 测试运行 {test_run.identifier} 的报告",
+                created_by="web-agent"
+            )
+            session.add(attachment)
             await session.flush()
             attachment_id = str(attachment.id)
 
@@ -679,7 +642,9 @@ async def save_web_test_report(
                     # 记录错误但继续处理其他截图
                     print(f"Warning: Failed to save screenshot {screenshot_path}: {e}")
 
-        # 本地 Allure 路径是报告接口的权威指针；附件归档不得覆盖。
+        # 更新 test run 记录
+        if report_object_name:
+            test_run.report_path = report_object_name
         if screenshot_dir:
             test_run.screenshots_path = screenshot_dir
         test_run.updated_at = datetime.now(timezone.utc)

@@ -16,10 +16,8 @@ Web 功能服务
 from typing import Optional
 from uuid import UUID
 
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from deeptutor.testlab_backend.models.project import Project
 from deeptutor.testlab_backend.models.web_function import WebFunction, WebSubFunction
 from deeptutor.testlab_backend.repositories.web_function_repo import (
     WebFunctionRepository,
@@ -27,161 +25,13 @@ from deeptutor.testlab_backend.repositories.web_function_repo import (
 )
 from deeptutor.testlab_backend.repositories.project_repo import ProjectRepository
 from deeptutor.testlab_backend.repositories.folder_repo import FolderRepository
-from deeptutor.testlab_backend.utils.exceptions import (
-    AppException,
-    BadRequestException,
-    ConflictException,
-    NotFoundException,
-)
+from deeptutor.testlab_backend.utils.exceptions import NotFoundException, ConflictException
 from deeptutor.testlab_backend.services.web_test_case_stats import (
     sync_sub_function_case_counts,
 )
-
-
-class WebSubFunctionOrderConflict(ConflictException):
-    """场景已被其他操作修改，要求客户端重新加载后重试。"""
 # noqa  MC80OmFIVnBZMlhsa0pYb2phTTZkWGwxV1E9PTo2NjJjOTc1Yw==
 
 _UNSET = object()
-
-
-class DeletionRejected(Exception):
-    """The controlled definition deletion did not commit."""
-
-    def __init__(self, code: str, result: dict):
-        super().__init__(result["error"])
-        self.code = code
-        self.result = {"success": False, "code": code, **result}
-
-
-async def delete_web_sub_function_definition(
-    session: AsyncSession,
-    project_identifier: str,
-    sub_function_id: str,
-    *,
-    expected_identifier: Optional[str] = None,
-    confirm: bool = False,
-) -> dict:
-    """Preview or delete one empty definition, without artifact side effects.
-
-    Project and scene locks order this writer with the artifact cleanup. No
-    client-provided UUID alone can select a scene outside its stated project.
-    """
-    if not isinstance(confirm, bool):
-        raise DeletionRejected("confirmation_required", {
-            "error": "confirm 必须是布尔值，不能把字符串当作删除确认",
-        })
-    try:
-        scene_uuid = UUID(sub_function_id)
-    except (ValueError, AttributeError) as error:
-        raise DeletionRejected("invalid_sub_function_id", {
-            "error": "场景 ID 必须是有效 UUID",
-        }) from error
-    project_query = select(Project).where(Project.identifier == project_identifier)
-    project = (await session.execute(
-        project_query.with_for_update() if confirm else project_query
-    )).scalar_one_or_none()
-    if project is None:
-        raise DeletionRejected("project_not_found", {"error": "当前项目不存在"})
-    scene_query = select(WebSubFunction).where(
-        WebSubFunction.id == scene_uuid,
-        WebSubFunction.project_id == project.id,
-    )
-    scene = (await session.execute(
-        scene_query.with_for_update() if confirm else scene_query
-    )).scalar_one_or_none()
-    if scene is None:
-        raise DeletionRejected("scope_mismatch", {
-            "error": "场景不存在或不属于当前项目，请重新盘点，不能尝试其他项目",
-        })
-    if confirm and expected_identifier != scene.identifier:
-        raise DeletionRejected("confirmation_mismatch", {
-            "error": "expected_identifier 必须与数据库当前场景编号精确匹配",
-        })
-
-    from deeptutor.testlab_backend.services.web_artifact_cleanup import (
-
-        _inventory,
-        _references,
-    )
-    from deeptutor.testlab_backend.models.web_test import WebTestRun
-
-    scope = await _inventory(session, str(scene.id), lock=confirm)
-    if scope["project"].id != project.id:
-        raise DeletionRejected("scope_mismatch", {"error": "场景项目归属不一致"})
-    suites = scope["tests"]
-    suite_ids = [item.id for item in suites]
-    runs = (await session.execute(
-        select(WebTestRun).where(
-            WebTestRun.project_id == project.id,
-            WebTestRun.web_test_id.in_(suite_ids),
-        ).with_for_update() if confirm else select(WebTestRun).where(
-            WebTestRun.project_id == project.id,
-            WebTestRun.web_test_id.in_(suite_ids),
-        )
-    )).scalars().all() if suite_ids else []
-    if any(_references(run, scene.id)[0] for run in runs):
-        raise DeletionRejected("scene_has_runs", {
-            "error": "场景仍被运行成果引用，必须先通过正式清理工具处理",
-        })
-    attachments = scope["attachments"]
-    artifact_counts = {
-        "suites": len(suites),
-        "runs": len(scope["runs"]),
-        "attachments": len(attachments),
-    }
-    result = {
-        "project_identifier": project.identifier,
-        "sub_function_id": str(scene.id),
-        "scene_identifier": scene.identifier,
-        "display_name": scene.display_name,
-        "artifact_counts": artifact_counts,
-        "object_definition_preserved": True,
-        "requires_confirmation": not confirm,
-    }
-    if suites or attachments or scope["runs"]:
-        raise DeletionRejected("scene_not_empty", {
-            **result,
-            "error": "场景仍有套件或附件成果，禁止级联删除；先使用 clear_web_sub_function_artifacts 独立预览并确认备份清理成果，再重新预览删除空场景",
-            "next_tool": "clear_web_sub_function_artifacts",
-        })
-    if not confirm:
-        result.update({
-            "success": True,
-            "message": "这是只读预览，尚未删除。仅在用户对此编号明确确认后，使用相同项目、场景 UUID 和编号调用 confirm=True。",
-        })
-        await session.rollback()
-        return result
-
-    parent_query = select(WebFunction).where(WebFunction.id == scene.function_id)
-    parent = (await session.execute(parent_query.with_for_update())).scalar_one_or_none()
-    if parent is not None:
-        if parent.project_id != project.id or parent.total_sub_functions < 1:
-            raise DeletionRejected("scope_mismatch", {
-                "error": "场景归属或父功能计数已变化，拒绝删除，请重新盘点",
-            })
-        parent.total_sub_functions -= 1
-    else:
-        # A dangling parent must not be reconstructed from request metadata.
-        raise DeletionRejected("scope_mismatch", {
-            "error": "场景的父功能不存在或归属异常，拒绝推测删除",
-        })
-    await session.delete(scene)
-    await session.flush()
-    if await session.get(WebSubFunction, scene_uuid) is not None:
-        raise RuntimeError("场景定义删除未生效")
-    await session.commit()
-    if await session.get(WebSubFunction, scene_uuid) is not None:
-        raise RuntimeError("场景定义提交后复核仍存在")
-    result.update({
-        "success": True,
-        "deleted": {"scene_identifier": scene.identifier},
-        "requires_confirmation": False,
-        "object_definition_preserved": False,
-        "verification": {"definition_absent": True, "parent_count_updated": True},
-        "message": "空场景定义已删除；此工具未清理套件、附件、脚本、共享运行或共享报告",
-    })
-    return result
 
 
 class WebFunctionService:
@@ -769,97 +619,6 @@ class WebFunctionService:
             "limit": limit,
         }
 
-    async def reorder_web_sub_functions(
-        self,
-        project_identifier: str,
-        items: list[dict[str, str]],
-        folder_id: Optional[str] = None,
-        function_id: Optional[str] = None,
-    ) -> dict:
-        """原子保存完整场景分组的顺序，不改变场景的其他字段。"""
-        if function_id and folder_id is not None:
-            raise BadRequestException("文件夹与功能视图不能同时指定")
-        if len(items) < 2:
-            raise BadRequestException("至少需要两个场景才能排序")
-        try:
-            function_uuid = UUID(function_id) if function_id else None
-            folder_uuid = UUID(folder_id) if folder_id is not None else None
-            for item in items:
-                UUID(item["id"])
-                position = int(item["sort_order"])
-                if position < 0 or str(position) != item["sort_order"]:
-                    raise ValueError
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            raise BadRequestException("场景 ID 或排序位置格式无效") from exc
-
-        project = await self._get_project_by_identifier(project_identifier)
-        if function_uuid:
-            parent = await self.web_function_repo.get_by_id(function_uuid)
-            if not parent or parent.project_id != project.id:
-                raise NotFoundException(resource_type="Web 功能", resource_id=function_id)
-        elif folder_uuid:
-            folder = await self.folder_repo.get_by_id(folder_uuid)
-            if not folder or folder.project_id != project.id:
-                raise NotFoundException(resource_type="文件夹", resource_id=folder_id)
-
-        by_id = {item["id"]: item for item in items}
-        if len(by_id) != len(items):
-            raise BadRequestException("排序列表包含重复场景")
-
-        scope = (
-            WebSubFunction.function_id == function_uuid
-            if function_uuid
-            else (WebSubFunction.folder_id == folder_uuid)
-            if folder_uuid
-            else WebSubFunction.folder_id.is_(None)
-        )
-        # 项目→场景的行锁顺序与执行入口一致，避免跨项目重排。
-        await self.session.execute(
-            select(Project.id).where(Project.id == project.id)
-            .with_for_update()
-        )
-        result = await self.session.execute(
-            select(WebSubFunction)
-            .where(WebSubFunction.project_id == project.id, scope)
-            .order_by(
-                WebSubFunction.sort_order,
-                WebSubFunction.created_at,
-                WebSubFunction.id,
-            )
-            .with_for_update()
-        )
-        scenes = list(result.scalars().all())
-        if len(scenes) != len(items) or {str(scene.id) for scene in scenes} != set(by_id):
-            await self.session.rollback()
-            raise WebSubFunctionOrderConflict(
-                "场景已被新增、删除或移动，请刷新后重试排序"
-            )
-
-        expected = {str(scene.id): scene.sort_order for scene in scenes}
-        if any(int(item["sort_order"]) != expected[item["id"]] for item in items):
-            await self.session.rollback()
-            raise WebSubFunctionOrderConflict(
-                "场景顺序已被其他操作修改，请刷新后重试"
-            )
-
-        by_scene_id = {str(scene.id): scene for scene in scenes}
-        destination = [by_scene_id[item["id"]] for item in items]
-        for position, scene in enumerate(destination, start=1):
-            scene.sort_order = position
-        try:
-            await self.session.commit()
-        except Exception:
-            await self.session.rollback()
-            raise
-
-        return {
-            "items": [
-                {"id": str(scene.id), "sort_order": scene.sort_order}
-                for scene in destination
-            ],
-            "scope": "function" if function_id else "folder" if folder_id else "root",
-        }
-
     async def update_web_sub_function(
         self,
         sub_function_id: str,
@@ -998,34 +757,61 @@ class WebFunctionService:
     async def delete_web_sub_function(
         self,
         sub_function_id: str,
-        project_identifier: str,
-        *,
-        confirm: bool = False,
-        expected_identifier: Optional[str] = None,
-        session_factory=None,
     ) -> dict:
-        """Preview, or back up and delete a scene with exclusively owned artifacts."""
-        from deeptutor.testlab_backend.services.web_artifact_cleanup import (
-            async_session_factory,
-            delete_sub_function_with_artifacts,
-        )
-        from deeptutor.testlab_backend.services.web_artifact_cleanup import CleanupRejected
-        try:
-            return await delete_sub_function_with_artifacts(
-                self.session, project_identifier, sub_function_id,
-                confirm=confirm, expected_identifier=expected_identifier,
-                session_factory=session_factory or async_session_factory,
+        """
+        删除 Web 子功能
+
+        Args:
+            sub_function_id: Web 子功能 ID
+
+        Returns:
+            dict: 删除结果
+        """
+        web_sub_function = await self.web_sub_function_repo.get_by_id(UUID(sub_function_id))
+
+        if not web_sub_function:
+            raise NotFoundException(resource_type="Web 子功能", resource_id=sub_function_id)
+
+        # 非空保护:sub_functions→web_tests→runs 是 DB CASCADE 链(2026-10-26 事故同源),
+        # 删非空场景会静默吞掉套件与运行史——与文件夹删除同风格给 409 明细
+        from sqlalchemy import func, select
+
+        from deeptutor.testlab_backend.models.web_test import WebTest, WebTestRun
+
+        tests_count = (
+            await self.session.execute(
+                select(func.count(WebTest.id)).where(
+                    WebTest.sub_function_id == web_sub_function.id
+                )
             )
-        except CleanupRejected as error:
-            await self.session.rollback()
-            status = 404 if error.code in {"not_found", "project_not_found"} else (
-                409 if error.code in {"active_execution", "concurrent_change", "scope_mismatch",
-                                      "confirmation_mismatch"} else 400
+        ).scalar_one()
+        if tests_count:
+            runs_count = (
+                await self.session.execute(
+                    select(func.count(WebTestRun.id))
+                    .select_from(WebTestRun)
+                    .join(WebTest, WebTestRun.web_test_id == WebTest.id)
+                    .where(WebTest.sub_function_id == web_sub_function.id)
+                )
+            ).scalar_one()
+            raise ConflictException(
+                f"场景「{web_sub_function.display_name}」不为空(测试套件 {tests_count} 个、运行记录 {runs_count} 条),"
+                "请先删除或移出其中的套件再删除场景"
             )
-            if error.code in {"cleanup_incomplete", "verification_failed", "compensation_required",
-                              "commit_state_unknown", "recovery_failed", "backup_failed"}:
-                status = 503
-            raise AppException(str(error), status_code=status, error_type=error.code) from error
+
+        # 获取父功能，用于更新计数
+        function_id = web_sub_function.function_id
+
+        await self.web_sub_function_repo.delete(web_sub_function)
+
+        # 更新父功能的子功能计数
+        if function_id:
+            web_function = await self.web_function_repo.get_by_id(function_id)
+            if web_function and web_function.total_sub_functions > 0:
+                web_function.total_sub_functions -= 1
+                await self.session.commit()
+
+        return {"success": True, "message": "Web 子功能已删除"}
 
     async def get_sub_function_artifacts(
         self,

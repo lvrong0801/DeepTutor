@@ -409,8 +409,8 @@ async def save_web_test_cases(
             )
             session.add(attachment)
 
-        # 更新子功能的测试用例统计
-        sub_function.total_test_cases = (sub_function.total_test_cases or 0) + len(test_cases)
+        # test-cases.json 是当前完整用例集的整体覆盖，不是追加写入。
+        sub_function.total_test_cases = len(test_cases)
         sub_function.updated_at = datetime.now(timezone.utc)
 
         await session.commit()
