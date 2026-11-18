@@ -180,6 +180,29 @@ def main() -> int:
                           "concurrency": args.concurrency}))
         return 0
 
+    if plan.get("runner") == "agent":
+        if recovered.is_file():
+            raise RuntimeError("Agent 不使用数据集 Token 恢复件；应绑定原审计库验收")
+        # 新档预检只需脱敏身份；只有存在的原库才恢复其 SLO 和计划指纹。
+        if (source is not None or
+                (root / plan["sid"] / "audit" / f"agent_c{args.concurrency}.db").is_file()):
+            plan = repair.replay_plan_for_agent(plan, args.concurrency)
+        if source is None:
+            if not (root / plan["sid"] / "audit" / f"agent_c{args.concurrency}.db").is_file():
+                raise RuntimeError("Agent 尚无原审计库；应先核验是否确实是未运行新档")
+            # 未写结果不代表原库不存在；闭合的任务审计自身就是原始来源。
+            # 不得走数据集 dispatch 分支，更不得靠覆盖重跑补齐摘要。
+            result = repair.replay_closed_agent_result(plan, args.concurrency)
+            if args.write:
+                repair.atomic_json(direct, result)
+                valid, stored = repair.validate_recovered(plan, direct)
+                if not valid:
+                    raise RuntimeError("Agent 原库派生结果落盘后的 SHA/审计复核失败")
+                emit_valid("closed_agent_original_audit", stored, True)
+            else:
+                emit_valid("closed_agent_original_audit", result, False)
+            return 0
+
     if source is not None and (source[1].get("multi_key") or {}).get("total_shards", 1) == 1:
         valid, stored = repair.validate_recovered(plan, source[0])
         if valid:

@@ -22,7 +22,36 @@ import validate_tier as validator  # noqa: E402
 
 PREFIX = "__token_v1_"
 PROVENANCE = "run_tier_dispatch_registry_v1"
+# 唯一 SLO 真源；这里只取 Agent 实际作用于逐请求的三个阈值，不复制全场景说明。
+from slo_profiles import get_slo
+DEFAULT_AGENT_SLO = {key: int(get_slo("agent")[key]) for key in
+                     ("ttft_p99_ms", "tpot_p99_ms", "e2e_p95_ms")}
 MODELS = {"DS": "Deepseek-V4.1-Flash", "KIMI": "Kimi-K3", "KIMI_PRO": "Kimi-K3.1-Pro"}
+
+
+def load_agent_runner():
+    """统一路径和默认 SLO 注入；执行、重放和恢复使用同一聚合实现。"""
+    import importlib.util
+    runner_path = next((path for path in (HERE / "agent_runner.py",
+                                         HERE.parent.parent / "agent" / "agent_runner.py")
+                        if path.is_file()), None)
+    if runner_path is None:
+        raise FileNotFoundError("缺 Agent 原库回放器")
+    spec = importlib.util.spec_from_file_location("_agent_closed_audit_replay", runner_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if module.DEFAULT_AGENT_SLO != DEFAULT_AGENT_SLO:
+        raise RuntimeError("Agent 执行器与 SLO 真源阈值不一致")
+    return module
+
+
+def replay_plan_for_agent(plan: dict, conc: int):
+    """只有执行时已保存的原库才是缺省 SLO 的权威恢复来源。"""
+    if plan.get("form") == "agent" and plan.get("runner") == "agent":
+        module = load_agent_runner()
+        return module.recovery_plan_from_audit(
+            Path(plan["outputs_dir"]) / plan["sid"] / "audit" / f"agent_c{int(conc)}.db", plan)
+    return plan
 
 
 def sha256(path: Path) -> str:
@@ -93,6 +122,117 @@ def original_and_recovery(plan: dict, conc: int) -> tuple[Path, Path]:
     # canonical 永远是 c{n}.json；旧 c{n}.k0.json 只作来源，不复制成第二份原件。
     # 恢复文件与来源文件 SHA 绑定，避免 collector/队列对同一档重复计数。
     return direct, direct.with_name(PREFIX + direct.name)
+
+
+def _valid_agent_audit(plan: dict, result: dict, original_path: Path | None = None) -> bool:
+    """闭合 Agent 原始审计：逐请求 + 逐任务、完整窗口、SHA，均由同库回放验收。"""
+    if plan.get("form") != "agent":
+        return True
+    if original_path is None or result.get("audit_contract") != "agent-audit-v1":
+        return False
+    try:
+        tier = (Path(plan["outputs_dir"]) / plan["sid"]).resolve()
+        conc = int(result["concurrency"])
+        file = tier / "audit" / f"agent_c{conc}.db"
+        if (original_path.resolve().parent != tier
+                or original_path.name != f"agent_c{conc}.json"
+                or list((tier / "audit").glob(f"agent_c{conc}*")) != [file]
+                or result.get("audit_file") != file.name
+                or result.get("audit_sha256") != sha256(file)
+                or result.get("audit_bytes") != file.stat().st_size):
+            return False
+        # 闭合后的库按原请求和任务行重放。发现表缺失、行数变、SLO/Token 合计不符即失败。
+        module = load_agent_runner()
+        stats, steady = module.replay_audit(file, plan)
+        metadata = module._read_audit_metadata(file)
+        if abs(float(result["t_start"]) - float(metadata["t_start"])) > 0.001:
+            return False
+        flat = module.aggregate(stats, float(result["elapsed_s"]), float(result["t_start"]))
+        rebuilt_steady = module.aggregate(steady, int(plan["measure_s"]),
+                                         float(result["t_start"]), int(plan["measure_s"]),
+                                         float(plan["discard_s"]))
+        ignore = {"t_end"}
+        if (metadata["sid"] != plan["sid"] or metadata["model"] != plan["model"]
+                or int(metadata["concurrency"]) != conc
+                or abs(float(metadata["duration"]) - float(result["duration_planned"])) > 0.001):
+            return False
+        for scope, actual, expected in (("flat", result["flat"], flat),
+                                        ("steady", result["steady"], rebuilt_steady)):
+            for key, value in expected.items():
+                if key in ignore or key == "window_s" and abs(actual.get(key, 0) - value) < 1:
+                    continue
+                if key == "sessions_completed":
+                    if (not isinstance(actual.get(key), int)
+                            or isinstance(actual.get(key), bool)
+                            or actual.get(key) != value):
+                        return False
+                elif actual.get(key) != value:
+                    return False
+        return (result.get("audit_request_rows") == stats["n"]
+                and result.get("audit_task_rows") == len(stats["tasks"])
+                and result.get("audit_steady_request_rows") == steady["n"]
+                and result.get("audit_steady_task_rows") == len(steady["tasks"]))
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+        return False
+
+
+def replay_closed_agent_result(plan: dict, conc: int) -> dict:
+    """专用 Agent 恢复：仅以已闭合原库派生结果，不套用数据集 .k0 恢复。
+
+    调用方必须在同模型队列已停发并释放执行锁后调用。原始库重放会
+    验证每个请求/任务映射、真实窗口、历史、usage 和缓存观测状态。
+    t_end 采用最后一条原任务的闭合时刻，不用事后观看时间补造时长。
+    """
+    if plan.get("form") != "agent" or plan.get("runner") != "agent":
+        raise RuntimeError("只有 Agent 结果可从闭合任务审计派生")
+    tier = Path(plan["outputs_dir"]) / plan["sid"]
+    file = tier / "audit" / f"agent_c{int(conc)}.db"
+    if list((tier / "audit").glob(f"agent_c{int(conc)}*")) != [file]:
+        raise RuntimeError("预期唯一的本档 Agent 原始审计库")
+    module = load_agent_runner()
+    stats, steady = module.replay_audit(file, plan)
+    metadata = module._read_audit_metadata(file)
+    if int(metadata["concurrency"]) != int(conc):
+        raise RuntimeError("Agent 审计并发与计划档不一致")
+    t0 = float(metadata["t_start"])
+    t_end = module.closed_audit_t_end(file)
+    elapsed = t_end - t0
+    if elapsed < float(metadata["warmup_s"]) + float(metadata["measure_s"]):
+        raise RuntimeError("Agent 原库不足完整预热与固定测量窗")
+    flat = module.aggregate(stats, elapsed, t0)
+    steady_flat = module.aggregate(steady, int(plan["measure_s"]), t0,
+                                  int(plan["measure_s"]), int(plan["discard_s"]))
+    steady_flat.update(discard_s=int(plan["discard_s"]), measure_s=int(plan["measure_s"]))
+    result = {"sid": plan["sid"], "concurrency": int(conc), "status": "completed",
+              "concurrency_contract": "goodput-v1", "schema_version": "capacity-v4",
+              "t_start": t0, "t_end": t_end, "t_end_basis": "latest_raw_task_finished_ts",
+              "duration_planned": int(metadata["duration"]),
+              "warmup_planned": int(plan["discard_s"]), "elapsed_s": elapsed,
+              "wall_s": elapsed, "discard_s": int(plan["discard_s"]),
+              "measure_s": int(plan["measure_s"]), "slo_profile": plan.get("slo_profile"),
+              "cache_state": plan.get("cache_state"), "form": "agent",
+              "capacity_unit": plan.get("capacity_unit"), "max_tokens": plan["max_tokens"],
+              "session_template": plan.get("session_template"), "flat": flat,
+              "steady": steady_flat, "model": plan["model"], "url": plan["url"],
+              "errors_by_type": {}, "audit_file": file.name,
+              "audit_contract": "agent-audit-v1", "audit_sha256": sha256(file),
+              "audit_bytes": file.stat().st_size, "audit_request_rows": stats["n"],
+              "audit_task_rows": len(stats["tasks"]),
+              "audit_steady_request_rows": steady["n"],
+              "audit_steady_task_rows": len(steady["tasks"]),
+              "result_provenance": "replayed_from_closed_original_agent_audit"}
+    if int(result["duration_planned"]) < 900:
+        result["flat"]["sample_flag"] = "短窗冒烟；禁止纳入正式 C*、goodput 或 SLO 结论"
+        result["steady"]["sample_flag"] = result["flat"]["sample_flag"]
+    mins = int(plan.get("min_success_requests") or 0)
+    if mins and steady_flat["success"] < mins:
+        result["flat"]["sample_flag"] = f"稳态成功请求 {steady_flat['success']} < {mins}，分位数低置信度"
+    direct, _ = original_and_recovery(plan, int(conc))
+    if direct.is_file():
+        raise RuntimeError("已有 Agent 结果，核验已有派生件，不覆盖其原始身份")
+    if not _valid_result_at(plan, result, direct):
+        raise RuntimeError("Agent 原库派生摘要的窗口/Token/任务/缓存校验失败")
+    return result
 
 
 def _exact_db(tier: Path, sid: str, conc: int, index: int = 0) -> Path:
@@ -489,9 +629,12 @@ def recovery_path(plan: dict, original_path: Path) -> Path:
 def _valid_result(plan: dict, result: dict) -> bool:
     _identity(plan, result)
     errors = validator.validate(plan, result)
-    if result.get("cache_evidence_unavailable") is not None and result.get("cache_evidence_unavailable") is not True:
-        return False
+    # 各窗口单独声明其缓存不可观测；不能用一个全局标记覆盖有缓存的另一窗口。
     return _valid_time_origin(result) and not errors
+
+
+def _valid_result_at(plan: dict, result: dict, original_path: Path | None = None) -> bool:
+    return _valid_result(plan, result) and _valid_agent_audit(plan, result, original_path)
 
 
 def _valid_single_recovery(plan: dict, original_path: Path, original: dict,
@@ -628,12 +771,26 @@ def validate_recovered(plan: dict, original_path: Path) -> tuple[bool, dict | No
                      if source == "closed_mapped_canonical_evidence_v1"
                      else _valid_single_recovery(plan, single_source, original_data, original))
         return valid, original if valid else None
+    if plan.get("form") == "agent":
+        if original.get("token_recovery") or original_path.name != f"agent_c{original['concurrency']}.json":
+            return False, None
+        valid = _valid_result_at(plan, original, original_path)
+        return valid, original if valid else None
     if int(original.get("multi_key", {}).get("total_shards") or 1) > 1 and _valid_result(plan, original):
         return True, original
     valid = []
     candidates = [out] if out.is_file() else sorted(tier.glob(PREFIX + "*.json"))
     for candidate in candidates:
         recovered = json.loads(candidate.read_text(encoding="utf-8"))
+        result_identity = result_name
+        match = re.fullmatch(r"(agent_)?c(\d+)(?:\.k(\d+))?\.json",
+                             candidate.name[len(PREFIX):])
+        if not match or int(recovered.get("concurrency", -1)) != int(match[2]):
+            continue
+        if (int(recovered.get("multi_key", {}).get("total_shards") or 1) == 1
+                and int(recovered["concurrency"]) != int(original["concurrency"])):
+            # 同 SID 的其他并发档恢复件不得参与本档身份与完整性判断。
+            continue
         source = recovered.get("token_recovery", {}).get("source")
         if source == "closed_mapped_canonical_evidence_v1":
             if not _valid_mapped_aggregate_recovery(plan, original_path, original, recovered):
@@ -656,8 +813,6 @@ def validate_recovered(plan: dict, original_path: Path) -> tuple[bool, dict | No
                    or original_path.name in (recovered.get("raw_result_files") or [])
                    or recovered["token_recovery"].get("original_result_sha256") == sha256(original_path)):
             valid.append(recovered)
-    if not valid and original_path.name != out.name and _valid_result(plan, original):
-        valid.append(original)
     return len(valid) == 1, valid[0] if len(valid) == 1 else None
 
 

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
-import copy
 import hashlib
 import json
 import os
@@ -22,18 +21,11 @@ import time
 import traceback
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 for _key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
     os.environ.pop(_key, None)
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = "*"
 RESULT_PREFIX = "AGENT_RESULT_JSON::"
-
-
-def result_contract(plan):
-    return "goodput-v2" if plan.get("exploration_mode") == "capacity_scan" else "goodput-v1"
-
-
 _LOCK = threading.Lock()
 _AUDIT = {"con": None}
 
@@ -46,236 +38,12 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-LEGACY_REQUEST_COLUMNS = ("ts", "worker", "session_id", "turn", "relative_s", "prompt_tokens",
-                          "completion_tokens", "cached_tokens", "ttft_ms", "lat_ms", "error",
-                          "http_status", "error_detail", "finish_reason", "content_chars",
-                          "response_sha256", "history_verified", "request_audit", "response_audit",
-                          "trace_audit", "itl_ms", "usage_observed", "cache_usage_observed")
+REQUEST_SQL = "insert into request_trace values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
 REQUEST_COLUMNS = ("ts", "worker", "session_id", "turn", "relative_s", "prompt_tokens",
                    "completion_tokens", "cached_tokens", "ttft_ms", "lat_ms", "error",
                    "http_status", "error_detail", "finish_reason", "content_chars",
                    "response_sha256", "history_verified", "request_audit", "response_audit",
-                          "trace_audit", "itl_ms", "usage_observed", "cache_usage_observed",
-                   "request_structure_sha256", "stream_terminal_observed",
-                   "parent_request_sha256", "parent_response_sha256", "parent_response",
-                   "tool_context_valid", "expected_tool_messages_per_task")
-REQUEST_SQL = "insert into request_trace VALUES (" + ",".join("?" * len(REQUEST_COLUMNS)) + ")"
-
-
-def request_trace_chain(messages, plan, turn, previous_request_sha=None, previous_response_sha=None):
-    """Seal the exact OpenAI wire payload; auxiliary provenance never reaches the gateway."""
-    return {
-        "contract": "agent-request-chain-v2", "messages": messages,
-        "turn": turn, "previous_request_structure_sha256": previous_request_sha,
-        "previous_response_sha256": previous_response_sha,
-        "tool_context": "synthetic_not_executed",
-        "request_structure_sha256": request_structure_sha256(messages),
-    }
-
-
-_TOOL_CACHE = {}
-_TOKENIZERS = {}
-
-
-def a_hash(text):
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _synthetic_tool(turn, plan):
-    key = (turn, int(plan["tool_output_tokens"]), plan.get("tokenizer_path"))
-    if key not in _TOOL_CACHE:
-        from corpus_synth import load_tokenizer, token_count
-        text = simulated_context(turn, plan)
-        tokens = token_count(load_tokenizer(plan.get("tokenizer_path")), text)
-        if tokens != int(plan["tool_output_tokens"]):
-            raise RuntimeError("合成 tool 的实际 token 与计划不符")
-        _TOOL_CACHE[key] = (text, tokens)
-    return _TOOL_CACHE[key]
-
-
-def simulated_context_cached(turn, plan):
-    return _synthetic_tool(turn, plan)[1]
-
-
-def synthetic_tool_content(turn, plan):
-    """A string JSON payload follows the portable tool-message API contract."""
-    text, tokens = _synthetic_tool(turn, plan)
-    return json.dumps({"synthetic_tool_output": {
-        "tool_name": "search_kb", "turn": turn, "content": text,
-        "token_count": tokens, "tokenization_status": "public_candidate_tokenizer_verified",
-    }}, ensure_ascii=False, separators=(",", ":"))
-
-
-def synthetic_tool_association(turn):
-    """Synthetic context uses a valid OpenAI tool-call pair, not tool execution."""
-    call_id = "synthetic-search-kb-turn-%d" % turn
-    assistant = {"role": "assistant", "content": None, "tool_calls": [{
-        "id": call_id, "type": "function",
-        "function": {"name": "search_kb", "arguments": json.dumps(
-            {"query": "企业级运维性能分析", "top_k": 3},
-            ensure_ascii=False, separators=(",", ":"))}}]}
-    tool = {"role": "tool", "tool_call_id": call_id}
-    return assistant, tool
-
-
-def request_structure_sha256(messages):
-    for index, message in enumerate(messages):
-        role = message.get("role")
-        if role in {"system", "user"} and set(message) == {"role", "content"} \
-                and isinstance(message["content"], str):
-            continue
-        if role == "assistant" and not message.get("tool_calls") \
-                and set(message) == {"role", "content"} and isinstance(message["content"], str):
-            continue
-        if index > 1 and role == "assistant" and set(message) == {"role", "content", "tool_calls"}:
-            calls = message["tool_calls"]
-            if not isinstance(message["content"], str) or not message["content"] \
-                    or not isinstance(calls, list) or len(calls) != 1:
-                raise RuntimeError("Agent assistant 必须携带真实响应和唯一合成 tool_call")
-            call = calls[0]
-            if (not isinstance(call, dict) or set(call) != {"id", "type", "function"}
-                    or not isinstance(call["id"], str) or not call["id"]
-                    or call["type"] != "function"):
-                raise RuntimeError("Agent synthetic assistant tool_call 结构不完整")
-            function = call["function"]
-            if (not isinstance(function, dict) or set(function) != {"name", "arguments"}
-                    or function["name"] != "search_kb" or not isinstance(function["arguments"], str)):
-                raise RuntimeError("Agent synthetic function call 结构不完整")
-            payload = json.loads(function["arguments"])
-            if not isinstance(payload, dict):
-                raise RuntimeError("Agent synthetic tool_arguments 不是 JSON 对象")
-            if index + 1 >= len(messages) or messages[index + 1].get("role") != "tool" \
-                    or messages[index + 1].get("tool_call_id") != call["id"]:
-                raise RuntimeError("Agent assistant tool_calls 与后续 tool_call_id 不对应")
-            continue
-        if index > 1 and role == "tool" and set(message) == {"role", "content", "tool_call_id"} \
-                and isinstance(message["content"], str) and isinstance(message["tool_call_id"], str) \
-                and message["tool_call_id"]:
-            previous = messages[index - 1]
-            calls = previous.get("tool_calls") if previous.get("role") == "assistant" else None
-            if not isinstance(calls, list) or len(calls) != 1 \
-                    or calls[0].get("id") != message["tool_call_id"]:
-                raise RuntimeError("Agent tool 消息缺前序 assistant 的匹配 tool_call")
-            continue
-        raise RuntimeError("Agent 报文消息角色/字段不符合受控 OpenAI 消息合同")
-    return hashlib.sha256(json.dumps(messages, ensure_ascii=False,
-        sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def validate_fixed_agent_context(messages, plan, turn):
-    if plan.get("tool_execution") != "simulated_context_only":
-        raise RuntimeError("本轮 Agent 必须显式使用模拟工具上下文合同")
-    turns = int(plan.get("turns") or 0)
-    template = plan.get("session_template") or {}
-    if (turns != 5 or turn >= turns or template != {
-            "turns": 5, "system_scale": 6000, "new_tokens_per_turn": 1024,
-            "tool_output_tokens": 1024, "think_time_s": [0.5, 2.0]}
-            or plan.get("max_tokens") != template["new_tokens_per_turn"]
-            or plan.get("tool_output_tokens") != template["tool_output_tokens"]):
-        raise RuntimeError("Agent 计划不符合固定五轮模板")
-    expected = ["system"] + [role for _ in range(turn)
-                            for role in ("user", "assistant", "tool")] + ["user"]
-    if [item["role"] for item in messages] != expected:
-        raise RuntimeError("Agent 五轮 user/assistant/tool 消息角色不闭合")
-    request_structure_sha256(messages)
-    if plan.get("agent_corpus_manifest") is not None:
-        # Bind the actual system bytes to the immutable run-scoped corpus,
-        # including its namespace marker; accept only a leaf assistant user
-        # message, never an entire conversation response here.
-        sessions, provenance = run_scoped_corpus(plan)
-        matching_system = [index for index, session in enumerate(sessions)
-                           if session["system"] == messages[0]["content"]]
-        if len(matching_system) != 1:
-            raise RuntimeError("Agent system 不是本轮唯一绑定的受控语料")
-        del provenance  # Digest verification is performed by run_scoped_corpus.
-    elif not messages[0]["content"].startswith("你是一个企业级客服/运维 Agent"):
-        raise RuntimeError("Agent system 不是受控语料")
-    for index in range(turn):
-        # Preserve the real response; attach exactly one matching synthetic call.
-        assistant, tool = synthetic_tool_association(index)
-        assistant["content"] = messages[2 + 3 * index]["content"]
-        tool["content"] = synthetic_tool_content(index, plan)
-        if messages[2 + 3 * index] != assistant or messages[3 + 3 * index] != tool:
-            raise RuntimeError("Agent 真实响应/合成 tool 的 ID 或内容关联不一致")
-        payload = json.loads(tool["content"])
-        item = payload.get("synthetic_tool_output") or {}
-        if (item.get("turn") != index or item.get("tool_name") != "search_kb"
-                or item.get("token_count") != int(plan["tool_output_tokens"])
-                or item.get("tokenization_status") != "public_candidate_tokenizer_verified"):
-            raise RuntimeError("Agent 合成 tool 的结构或 token 证明不完整")
-
-
-def validate_request_history(requests, plan):
-    """Reconstruct every task and bind child requests to the real parent response."""
-    if not isinstance(requests, list) or not requests:
-        raise RuntimeError("Agent 历史校验缺请求证据")
-    by_task = {}
-    sampled = None
-    turns = int(plan["turns"])
-    for row in requests:
-        trace = (json.loads(row["trace_audit"]) if isinstance(row["trace_audit"], str)
-                 else row["trace_audit"])
-        if not isinstance(trace, dict) or trace.get("contract") != "agent-request-chain-v2":
-            raise RuntimeError("本轮每个请求必须含完整消息结构证明")
-        messages = trace.get("messages")
-        turn = int(row["turn"])
-        if not isinstance(messages, list) or trace.get("turn") != turn:
-            raise RuntimeError("Agent 原请求结构缺 messages/turn")
-        validate_fixed_agent_context(messages, plan, turn)
-        sha = request_structure_sha256(messages)
-        key = (row["worker"], row["session_id"], turn)
-        if key in by_task or sha != row["request_structure_sha256"] or trace.get(
-                "request_structure_sha256") != sha:
-            raise RuntimeError("本轮消息结构、请求主键与保存的 SHA 不一致")
-        parent = trace.get("parent_response")
-        if parent is not None:
-            if (not isinstance(parent, dict) or set(parent) != {"content", "request_structure_sha256"}
-                    or not isinstance(parent.get("content"), str)):
-                raise RuntimeError("Agent 父响应封存必须为 content 和父请求 SHA")
-        if turn > 0:
-            previous = by_task.get((row["worker"], row["session_id"], turn - 1))
-            if previous is None or previous.get("error") or not isinstance(parent, dict):
-                raise RuntimeError("后续请求缺前一轮成功原文")
-            parent_sha = hashlib.sha256(parent["content"].encode()).hexdigest()
-            prior_trace = (json.loads(previous["trace_audit"])
-                           if isinstance(previous["trace_audit"], str) else previous["trace_audit"])
-            prior_messages = prior_trace["messages"]
-            if (trace.get("previous_request_structure_sha256") != previous["request_structure_sha256"]
-                    or trace.get("previous_response_sha256") != previous["response_sha256"]
-                    or parent_sha != previous["response_sha256"]
-                    or parent["request_structure_sha256"] != previous["request_structure_sha256"]):
-                raise RuntimeError("后续请求必须引用上一轮真实 request/response SHA")
-            assistant, tool = synthetic_tool_association(turn - 1)
-            assistant["content"] = parent["content"]
-            tool["content"] = synthetic_tool_content(turn - 1, plan)
-            expected = [*prior_messages, assistant, tool,
-                        {"role": "user", "content": messages[-1]["content"]}]
-            if messages != expected:
-                raise RuntimeError("请求与真实 assistant 及确定性合成 tool 的历史不一致")
-        elif parent is not None:
-            raise RuntimeError("首轮不得伪造父请求")
-        if row["worker"] == 0 and row["session_id"] == "w0-s1":
-            raw_messages = (row["message_audit"] if isinstance(row["message_audit"], str)
-                            else json.dumps(row["message_audit"], ensure_ascii=False))
-            parent_content = (parent or {}).get("content", "")
-            if (row["message_audit"] is None or raw_messages != json.dumps(messages, ensure_ascii=False)
-                    or not isinstance(row["message_response"], dict)
-                    or row["message_response"].get("parent_content") != parent_content
-                    or hashlib.sha256(row["message_response"].get("content", "").encode()).hexdigest()
-                    != row["response_sha256"]):
-                raise RuntimeError("首项任务的原报文/原响应封存不一致")
-            sampled = row
-        by_task[key] = row
-    if sampled is None:
-        raise RuntimeError("缺首项任务的完整往来原文封存")
-    for task in {(row["worker"], row["session_id"]) for row in by_task.values()}:
-        calls = [row for (worker, sid, _), row in by_task.items() if (worker, sid) == task]
-        calls.sort(key=lambda row: row["turn"])
-        if any(row["error"] for row in calls[:-1]):
-            raise RuntimeError("失败后继续派发的任务不符合调度合同")
-
-
-
+                   "trace_audit", "itl_ms", "usage_observed", "cache_usage_observed")
 def audit_plan_contract(plan, concurrency=None):
     sanitized = {key: value for key, value in plan.items()
                  if key not in ("api_key", "api_keys", "api_keys_all")}
@@ -290,100 +58,28 @@ LEGACY_EXECUTION_SLO = {"tpot_p99_ms": 30, "e2e_p95_ms": 60000}
 
 
 def recovery_plan_from_audit(path, plan):
-    """恢复原执行计划；主计划只能绑定审计封存的合法单次复验子计划。
-
-    Normal original audits may recover only an omitted slo_limits map whose
-    three keys are exactly the immutable Agent defaults. The restored full
-    plan, metadata map and hash must still match the SQLite exactly. When the
-    controller supplies the main plan while recovering its issued reverify,
-    the SQLite is the source of both isolation fields. Any other load or SLO
-    difference is fatal; this routine never issues new traffic.
-    """
+    """仅对计划中缺省的 SLO 恢复执行时默认值；原计划身份和 SHA 必须一致。"""
     import copy
     metadata = _read_audit_metadata(path)
     original = json.loads(metadata["plan"])
     supplied, _ = audit_plan_contract(plan)
+    has_explicit_slo = "slo_limits" in plan
     comparable = dict(supplied)
     original_comparable = dict(original)
-    original_slo = original.get("slo_limits")
-    stored_slo = json.loads(metadata["slo_limits"])
-    # main() materializes the cohort defaults for an old plan with no explicit
-    # SLO map. Accept only that exact, three-key representation; in particular,
-    # a newer per-call/task-SLO contract is not an omitted legacy default.
-    default_slo_recovery = "slo_limits" not in plan
-    if default_slo_recovery:
-        if (not isinstance(original_slo, dict) or set(original_slo) != set(DEFAULT_AGENT_SLO)
-                or any(type(original_slo[key]) not in (int, float)
-                       or isinstance(original_slo[key], bool)
-                       or original_slo[key] != DEFAULT_AGENT_SLO[key]
-                       for key in DEFAULT_AGENT_SLO)
-                or stored_slo != original_slo):
-            raise RuntimeError("Agent 原审计 SLO/计划 SHA 不允许恢复推断")
-        comparable["slo_limits"] = copy.deepcopy(original_slo)
-    # A worker may materialize the same three defaults in an explicit SLO map.
-    # Every one of those caller fields must be absent, with an exactly equal
-    # numeric stored value. The complete metadata SLO must agree too; changed
-    # thresholds, caller nulls, extra fields or unrelated differences remain
-    # fatal. This branch returns the exact stored plan for SQLite hash binding.
-    caller_slo = plan.get("slo_limits")
-    explicit_default_aliases = (isinstance(caller_slo, dict)
-                                and isinstance(original_slo, dict)
-                                and not any(key in caller_slo for key in DEFAULT_AGENT_SLO))
-    if explicit_default_aliases:
-        if any(key not in original_slo
-               or type(original_slo[key]) not in (int, float)
-               or isinstance(original_slo[key], bool)
-               or original_slo[key] != value for key, value in DEFAULT_AGENT_SLO.items()):
-            raise RuntimeError("Agent 原审计 SLO/计划 SHA 不允许恢复推断")
-        alias_comparable = dict(comparable)
-        alias_comparable["slo_limits"] = dict(caller_slo, **{
-            key: original_slo[key] for key in DEFAULT_AGENT_SLO})
-        if alias_comparable != original_comparable:
-            raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
-        if (stored_slo != original_slo
-                or metadata["plan_sha256"] != audit_plan_contract(original)[1]):
-            raise RuntimeError("Agent 原审计 SLO/计划 SHA 不允许恢复推断")
-        return copy.deepcopy(original)
-    reverify_recovery = False
+    if not has_explicit_slo:
+        comparable.pop("slo_limits", None)
+        original_comparable.pop("slo_limits", None)
     if comparable != original_comparable:
-        differences = {key for key in comparable.keys() | original_comparable.keys()
-                       if comparable.get(key) != original_comparable.get(key)}
-        if default_slo_recovery:
-            raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
-        audit_root = Path(path).resolve().parent.parent
-        isolated_reverify_binding(
-            plan, original, audit_root, int(metadata["concurrency"]))
-        if differences != {"outputs_dir", "reverify_attempt"}:
-            raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
-        reverify_recovery = True
-    replay_plan = copy.deepcopy(original if reverify_recovery else plan)
-    if "slo_limits" not in replay_plan:
-        replay_plan["slo_limits"] = copy.deepcopy(original_slo)
+        raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
+    replay_plan = copy.deepcopy(plan)
+    if not has_explicit_slo:
+        replay_plan["slo_limits"] = copy.deepcopy(
+            original.get("slo_limits", LEGACY_EXECUTION_SLO))
     replay_sanitized, replay_sha = audit_plan_contract(replay_plan)
     if (original != replay_sanitized or metadata["plan_sha256"] != replay_sha
             or json.loads(metadata["slo_limits"]) != replay_plan["slo_limits"]):
         raise RuntimeError("Agent 原审计 SLO/计划 SHA 不允许恢复推断")
     return replay_plan
-
-
-def isolated_reverify_binding(
-        main_plan: dict, stored_plan: dict, audit_root: Path, concurrency: int) -> None:
-    """Anchor a main-plan recovery to the exact valid child stored in SQLite."""
-    if (int(main_plan.get("reverify_attempt") or 0) != 0
-            or stored_plan.get("reverify_attempt") != 1):
-        raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
-    if main_plan.get("exploration_mode") == "capacity_scan":
-        from capacity_scan_policy import validate_plan
-        if (validate_plan(main_plan)
-                or validate_plan(stored_plan, execution=True)):
-            raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
-    root = Path(str(main_plan.get("outputs_dir") or "")).resolve()
-    isolated = root / f"reverification_c{concurrency}"
-    expected_root = isolated / main_plan["sid"]
-    if (Path(str(stored_plan.get("outputs_dir") or "")).resolve() != isolated
-            or audit_root.resolve() != expected_root
-            or stored_plan.get("sid") != main_plan.get("sid")):
-        raise RuntimeError("Agent 恢复计划与原审计计划身份不符")
 
 
 def _read_audit_plan(path):
@@ -444,28 +140,8 @@ def slo_limit(slo, key, default):
 
 
 def task_e2e_limit(slo):
-    """任务 Busy E2E uses the task target, never the request-level percentile."""
-    return slo_limit(slo, "task_e2e_p95_ms",
-                     60000.0 if slo.get("e2e_p95_ms") is None
-                     else float(slo["e2e_p95_ms"]))
-
-
-def request_latency_pass(ttft, tpot, lat, slo):
-    """Sample-level Goodput constraints are separate from window percentiles.
-
-    TTFT and TPOT retain the per-call thresholds of the established Goodput
-    rule. A whole five-turn task's E2E target is not a single-call hard limit.
-    An independently configured request_e2e_max_ms is the only E2E per-call
-    constraint; window e2e_p95_ms remains a cohort statistic, never a mask.
-    """
-    if ttft is None or tpot is None or lat is None:
-        return False
-    if ttft > slo_limit(slo, "request_ttft_max_ms", 1500):
-        return False
-    if tpot > slo_limit(slo, "request_tpot_max_ms", 30):
-        return False
-    request_limit = slo.get("request_e2e_max_ms")
-    return request_limit is None or lat <= float(request_limit)
+    """任务 E2E 有默认上限；请求 E2E 未配置时才保持不限制。"""
+    return slo_limit(slo, "e2e_p95_ms", 60000.0)
 
 
 def percentile(values, p, default=0.0):
@@ -491,34 +167,24 @@ def health(url, key, model, timeout=20):
     return False
 
 
-def stream_chat(url, key, model, messages, max_tokens, timeout=180, tool_choice=None):
+def stream_chat(url, key, model, messages, max_tokens, timeout=180):
     result = {"ttft_ms": None, "lat_ms": None, "in_tok": 0, "out_tok": 0,
               "cached_tok": 0, "cache_usage_observed": False, "itl_ms": None,
-              "error": None, "error_detail": None, "content": "", "finish_reason": None,
-              "content_chars": 0, "reasoning_chars": 0, "token_output_channel": None}
+              "error": None, "error_detail": None, "content": "", "finish_reason": None}
     t0 = time.perf_counter()
-    if tool_choice not in {None, "none"}:
-        raise ValueError("模拟上下文场景只允许显式 tool_choice=none，不执行模型工具")
-    body = {"model": model, "messages": messages, "max_tokens": max_tokens,
-            "temperature": 0.0, "stream": True,
-            "stream_options": {"include_usage": True},
-            "ignore_eos": True, "min_tokens": max_tokens}
-    if tool_choice is not None:
-        body["tool_choice"] = tool_choice
-    body = json.dumps(body).encode()
+    body = json.dumps({"model": model, "messages": messages, "max_tokens": max_tokens,
+                       "temperature": 0.0, "stream": True,
+                       "stream_options": {"include_usage": True},
+                       "ignore_eos": True, "min_tokens": max_tokens}).encode()
     req = urllib.request.Request(url, data=body, headers={
         "Authorization": f"Bearer {key}", "Content-Type": "application/json",
         "Accept": "text/event-stream"})
     ttft = None
-    done_seen = False
     usage = {}
     events = []
-    terminal_events = []
-    # A connection-establishment failure has no response tail, but still needs
-    # bounded failure diagnostics. Do not let its missing tail mask the URLError.
-    buf = b""
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
+            buf = b""
             while True:
                 raw = resp.read(4096)
                 if not raw:
@@ -530,39 +196,23 @@ def stream_chat(url, key, model, messages, max_tokens, timeout=180, tool_choice=
                         continue
                     payload = payload[5:].strip()
                     if payload == b"[DONE]":
-                        done_seen = True
                         continue
                     try:
                         data = json.loads(payload.decode())
                     except (UnicodeDecodeError, ValueError):
                         continue
-                    terminal_events.append({
-                        "choices": [{"finish_reason": choice.get("finish_reason"),
-                            "delta_fields": sorted((choice.get("delta") or {}))}
-                            for choice in data.get("choices") or []],
-                        "has_usage": isinstance(data.get("usage"), dict),
-                        "event_fields": sorted(data),
-                    })
-                    if len(terminal_events) > 12:
-                        terminal_events.pop(0)
                     if data.get("error"):
                         raise ValueError(f"stream error {str(data['error'])[:800]}")
                     u = data.get("usage")
                     if isinstance(u, dict):
                         usage.update(u)
                     for choice in data.get("choices") or []:
-                        delta = choice.get("delta") or {}
-                        for key in ("content", "reasoning_content"):
-                            text = delta.get(key)
-                            if isinstance(text, str) and text:
-                                result[key + "_chars" if key == "content" else "reasoning_chars"] += len(text)
-                                result["content"] += text
-                                result["token_output_channel"] = ("mixed_content_reasoning"
-                                    if result["content_chars"] and result["reasoning_chars"]
-                                    else ("content" if result["content_chars"] else "reasoning_content"))
-                                if ttft is None:
-                                    ttft = (time.perf_counter() - t0) * 1000
-                                events.append(time.perf_counter())
+                        text = (choice.get("delta") or {}).get("content")
+                        if text:
+                            if ttft is None:
+                                ttft = (time.perf_counter() - t0) * 1000
+                            result["content"] += text
+                            events.append(time.perf_counter())
                         if choice.get("finish_reason"):
                             result["finish_reason"] = choice["finish_reason"]
                 buf = buf.rsplit(b"\n", 1)[-1]
@@ -575,7 +225,6 @@ def stream_chat(url, key, model, messages, max_tokens, timeout=180, tool_choice=
         if not result["content"]:
             raise ValueError("empty assistant content; trailing=" + buf.decode("utf-8", "replace")[-500:])
         result.update(ttft_ms=ttft if ttft is not None else lat, lat_ms=lat,
-                      stream_terminal_observed=done_seen and result["finish_reason"] is not None,
                       usage_observed=bool(usage) and usage.get("prompt_tokens") is not None
                       and usage.get("completion_tokens") is not None,
                       cache_usage_observed=bool(usage) and cached is not None,
@@ -584,10 +233,7 @@ def stream_chat(url, key, model, messages, max_tokens, timeout=180, tool_choice=
                       cached_tok=cached or 0,
                       itl_ms=statistics.mean([(b - a) * 1000 for a, b in zip(events, events[1:])])
                       if len(events) > 1 else None)
-        if not done_seen or not result["finish_reason"]:
-            result.update(error="stream_integrity_error",
-                          error_detail="stream lacks an explicit finish_reason and [DONE] terminal marker")
-        elif not result["out_tok"] or not result["in_tok"]:
+        if not result["out_tok"] or not result["in_tok"]:
             result.update(error="missing_usage", error_detail="没有完整 prompt_tokens/completion_tokens，无法可信计算吞吐")
     except urllib.error.HTTPError as exc:
         result.update(error=f"http_{exc.code}" if exc.code in (429, 503)
@@ -600,54 +246,21 @@ def stream_chat(url, key, model, messages, max_tokens, timeout=180, tool_choice=
         result.update(error="read", error_detail=str(exc)[:1000])
     except Exception as exc:
         result.update(error="parse", error_detail=f"{type(exc).__name__}: {exc}")
-    if result["error"] is not None:
-        # Network/HTTP failures legitimately have no finish_reason or [DONE].
-        # Preserve the observed timing and bounded wire diagnostics without
-        # turning them into successful usage or stream-terminal evidence.
-        cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-        if cached is None:
-            cached = usage.get("cached_tokens")
-        if cached is None:
-            cached = usage.get("prompt_cache_hit_tokens")
-        lat = (time.perf_counter() - t0) * 1000
-        result.update(lat_ms=lat, ttft_ms=ttft if ttft is not None else lat,
-                      stream_terminal_observed=bool(done_seen and result["finish_reason"]),
-                      usage_observed=bool(usage) and usage.get("prompt_tokens") is not None
-                      and usage.get("completion_tokens") is not None,
-                      cache_usage_observed=bool(usage) and cached is not None,
-                      itl_ms=statistics.mean([(b - a) * 1000 for a, b in zip(events, events[1:])])
-                      if len(events) > 1 else None)
-        if result["usage_observed"]:
-            result.update(in_tok=usage["prompt_tokens"], out_tok=usage["completion_tokens"],
-                          cached_tok=cached or 0)
-        result["stream_response_evidence"] = {
-            "terminal_sse_tail": buf.decode("utf-8", "replace")[-4000:],
-            "usage_fields": sorted(usage), "terminal_events": terminal_events,
-            "usage_numbers": {key: value for key, value in usage.items()
-                if isinstance(value, (int, float)) and not isinstance(value, bool)},
-        }
     return result
 
 
-def make_messages(system, history, user_q, plan=None):
-    """The wire message list remains ordinary OpenAI JSON with complete history."""
+def make_messages(system, history, user_q):
     return [{"role": "system", "content": system}, *history,
             {"role": "user", "content": user_q}]
 
 
-def simulated_context(turn, plan, corpus=None):
-    from corpus_synth import load_tokenizer, token_count
-    tokenizer = load_tokenizer(plan.get("tokenizer_path"))
-    target = int(plan.get("tool_output_tokens") or 0)
-    if target <= 0:
-        raise RuntimeError("tool_output_tokens 必须为正")
-    for attempt in range(8):
-        words = ["Synthetic", "tool", "output", f"turn-{turn}", "probe", str(attempt)] + ["result"] * target
-        tokens = tokenizer.encode(" ".join(words), add_special_tokens=False)
-        text = tokenizer.decode(tokens[:target])
-        if token_count(tokenizer, text) == target:
-            return text
-    raise RuntimeError("合成 tool 未能精确匹配目标 token 数")
+def simulated_context(turn, plan):
+    n = int(plan.get("tool_output_tokens") or 0)
+    if not n:
+        return ""
+    unit = (f"[模拟工具上下文 {turn}，非真实工具执行] 状态正常，"
+            f"校验标识 {20261117 + turn}。")
+    return (unit * max(1, n // len(unit)))[:n * 3]
 
 
 def new_bucket():
@@ -663,9 +276,7 @@ def new_bucket():
         } | {"n": 0, "errs": {}, "tpot_p99_ok": 0, "tpot_samples": 0,
              "sessions_completed": 0, "sessions_success": 0, "sessions_failed": 0,
              "sessions_partial": 0, "goodput_tasks": 0,
-"tasks": [], "requests": [], "unterminated_failed_requests": 0,
-        "requests_with_expected_tool_context": 0,
-             "stream_integrity_evidence_success": 0, "stream_integrity_missing_success": 0}
+             "tasks": [], "requests": []}
 
 
 def init_audit(path):
@@ -675,9 +286,7 @@ def init_audit(path):
                 "prompt_tokens int,completion_tokens int,cached_tokens int,ttft_ms real,lat_ms real,"
                 "error text,http_status int,error_detail text,finish_reason text,content_chars int,"
                 "response_sha256 text,history_verified int,request_audit text,response_audit text,trace_audit text,"
-                "itl_ms real,usage_observed int,cache_usage_observed int,request_structure_sha256 text,"
-                "stream_terminal_observed int,parent_request_sha256 text,parent_response_sha256 text,"
-                "parent_response text,tool_context_valid int,expected_tool_messages_per_task int)")
+                "itl_ms real,usage_observed int,cache_usage_observed int)")
     con.execute("create index request_trace_time on request_trace(relative_s)")
     con.execute("create table task_trace (task_started_ts real,task_finished_ts real,"
                 "worker int,session_id text,planned_turns int,calls int,complete int,"
@@ -722,23 +331,18 @@ def replay_audit(path, plan=None):
             "select name from sqlite_master where type='table'")}
         if "audit_meta" not in tables:
             raise RuntimeError("审计没有 audit_meta 表")
+        if set(REQUEST_COLUMNS) != info["request_trace"] or set(TASK_COLUMNS) != info["task_trace"]:
+            raise RuntimeError("Agent 审计 schema 不符合 agent-audit-v1")
         meta_rows = con.execute("select key,value from audit_meta").fetchall()
         # t_start 来自同一执行器的元数据；不能由最早请求完成时间猜预热窗。
         metadata_rows = dict(meta_rows)
         if set(metadata_rows) != AUDIT_META_KEYS:
             raise RuntimeError("Agent 审计元数据不完整")
-        try:
-            t0 = float(metadata_rows["t_start"])
-            warmup = float(metadata_rows["warmup_s"])
-            measure = float(metadata_rows["measure_s"])
-        except (KeyError, TypeError, ValueError):
-            raise RuntimeError("Agent 审计起点/warmup_s/measure_s 必须为数值，不得与用户停顿混用") from None
-        if t0 <= 0 or warmup < 0 or measure <= 0 or metadata_rows["audit_contract"] not in {"agent-audit-v1", "agent-audit-v2"}:
+        t0 = float(metadata_rows["t_start"])
+        warmup = float(metadata_rows["warmup_s"])
+        measure = float(metadata_rows["measure_s"])
+        if t0 <= 0 or warmup < 0 or measure <= 0 or metadata_rows["audit_contract"] != "agent-audit-v1":
             raise RuntimeError("Agent 审计起点/窗口/合同无效")
-        contract = metadata_rows["audit_contract"]
-        expected_columns = REQUEST_COLUMNS if contract == "agent-audit-v2" else LEGACY_REQUEST_COLUMNS
-        if set(expected_columns) != info["request_trace"] or set(TASK_COLUMNS) != info["task_trace"]:
-            raise RuntimeError("Agent 审计 schema 不符合 " + contract)
         slo = json.loads(metadata_rows["slo_limits"])
         if plan is not None:
             sanitized, plan_hash = audit_plan_contract(plan)
@@ -749,66 +353,8 @@ def replay_audit(path, plan=None):
                     or slo != (plan.get("slo_limits") or {})):
                 raise RuntimeError("Agent 审计窗口/SLO 与计划不符")
         stats, steady = new_bucket(), new_bucket()
-        requests = []
-        for values in con.execute("select * from request_trace order by ts,worker,session_id,turn"):
-            row = dict(zip(expected_columns, values))
-            for source, target in (("request_audit", "message_audit"),
-                                   ("response_audit", "message_response"),
-                                   ("trace_audit", "trace_audit")):
-                value = row.pop(source)
-                row[target] = json.loads(value) if isinstance(value, str) else value
-            if "parent_response" in row:
-                row["parent_response"] = (json.loads(row["parent_response"])
-                    if isinstance(row["parent_response"], str) else row["parent_response"])
-            # v1 没有本轮链式上下文/独立终止列，不能把 v2 的推断或 Goodput
-            # 约束倒灌给旧库；缺 finish_reason 的坏流仍不能恢复成技术成功。
-            if contract == "agent-audit-v1":
-                row.setdefault("tool_context_valid", False)
-                row.setdefault("expected_tool_messages_per_task", None)
-                row["stream_terminal_observed"] = bool(row.get("error") or row.get("finish_reason"))
-            requests.append(row)
-        explicit_fixed_context = metadata_rows["audit_contract"] == "agent-audit-v2"
-        if explicit_fixed_context and plan is None:
-            raise RuntimeError("本轮 Agent 重放必须提供原计划")
-        if plan is not None and plan.get("tool_execution") == "simulated_context_only":
-            if not explicit_fixed_context:
-                raise RuntimeError("固定 Agent 不得使用没有完整结构证明的旧审计")
-            # History validation adds replay fields to its input. Preserve raw
-            # terminal-observation fields for the subsequent accounting loop.
-            validate_request_history([dict(row) for row in requests], plan)
-            expected_tools = int((plan.get("session_template") or {}).get("turns") or 0)
-            if expected_tools > 0:
-                expected_tools -= 1
-            for item in requests:
-                trace = (json.loads(item["trace_audit"]) if isinstance(item["trace_audit"], str)
-                         else item["trace_audit"])
-                if item["tool_context_valid"] not in (0, 1, True, False):
-                    raise RuntimeError("Agent 合成上下文必须为明确布尔观测值")
-                item["tool_context_valid"] = bool(item["tool_context_valid"])
-                if item["stream_terminal_observed"] not in (0, 1, True, False):
-                    raise RuntimeError(f"Agent 流终止必须为明确布尔观测值: {item['worker']}/{item['session_id']}/turn={item['turn']}")
-                terminal = bool(item["finish_reason"] and item["stream_terminal_observed"])
-                if terminal != bool(item["stream_terminal_observed"]):
-                    raise RuntimeError("Agent finish_reason 与 [DONE] 原始观测不一致: "
-                                       f"worker={item['worker']} session={item['session_id']} turn={item['turn']}")
-                if not terminal and not item["error"]:
-                    raise RuntimeError("固定 Agent 成功请求必须有 finish_reason 和 [DONE] 终止证明: "
-                                       f"worker={item['worker']} session={item['session_id']} turn={item['turn']}")
-                # A real request-level failure has no successful stream ending.
-                # It stays an error and can never enter successful TPM/Goodput;
-                # the original complete-window result then enters anomaly review.
-                item["unterminated_failed_request"] = bool(item["error"] and not terminal)
-                if item["expected_tool_messages_per_task"] != expected_tools:
-                    raise RuntimeError("Agent 每任务合成工具消息数不符")
-                item["expected_tool_messages_per_task"] = expected_tools
-                if not item["tool_context_valid"] or item["parent_request_sha256"] != (
-                        trace.get("previous_request_structure_sha256")):
-                    raise RuntimeError("Agent 上下文证明或父请求 SHA 不一致")
-                if item["parent_response_sha256"] != (
-                        trace.get("previous_response_sha256")):
-                    raise RuntimeError("Agent 父响应 SHA 不一致")
-                if item["parent_response"] != trace.get("parent_response"):
-                    raise RuntimeError("Agent 父响应原始行与历史链不一致")
+        requests = [dict(zip(REQUEST_COLUMNS, row)) for row in con.execute(
+            "select * from request_trace order by ts,worker,session_id,turn")]
         tasks = []
         for row in con.execute("select rowid,* from task_trace order by rowid"):
             task = dict(zip(TASK_COLUMNS, row[1:]))
@@ -841,11 +387,6 @@ def replay_audit(path, plan=None):
                 if any(request[field] not in (0, 1) for field in
                        ("usage_observed", "cache_usage_observed", "history_verified")):
                     raise RuntimeError("Agent 审计缺原始布尔观测状态")
-                if (plan is not None
-                        and plan.get("tool_execution") == "simulated_context_only"
-                        and request["stream_terminal_observed"] not in (0, 1)):
-                    raise RuntimeError("Agent 审计缺原始流终止布尔观测状态")
-                request["stream_terminal_observed"] = bool(request["stream_terminal_observed"])
                 cache_observed = bool(request["cache_usage_observed"])
                 usage_observed = bool(request["usage_observed"])
                 if not success and not usage_observed:
@@ -861,29 +402,22 @@ def replay_audit(path, plan=None):
                 ttft = request["ttft_ms"]
                 tpot = ((lat - ttft) / max(1, (request["completion_tokens"] or 1) - 1)
                         if success and lat is not None and ttft is not None else None)
-                if not success and not usage_observed:
-                    # A failed request may have no usage; do not turn its
-                    # evidence-only row into a fabricated successful Goodput row.
-                    tpot = None
                 request.update({
                     "in": request["prompt_tokens"], "out": request["completion_tokens"],
                     "cached": request["cached_tokens"], "cache_observed": cache_observed,
                     "usage_observed": usage_observed,
                     "slo": slo, "tpot": tpot, "itl": request["itl_ms"],
-                    "ttft": ttft, "lat": lat,
-                    "tool_context_required": (plan is not None
-                        and plan.get("tool_execution") == "simulated_context_only")})
+                    "ttft": ttft, "lat": lat})
                 for bucket in ((stats, steady) if t0 + warmup <= request["ts"] < t0 + warmup + measure
                                else (stats,)):
-                    # The in-memory verdict is window-local and is not a raw
-                    # SQLite column; live execution uses the same return value.
-                    _request_record(bucket, dict(request))
-                goodput += int(_request_record(new_bucket(), dict(request)))
+                    _request_record(bucket, request)
                 tokens["in"] += request["prompt_tokens"] or 0
                 tokens["out"] += request["completion_tokens"] or 0
                 tokens["cached"] += request["cached_tokens"] or 0
                 tokens["usage_complete"] &= usage_observed
                 tokens["cache_usage_complete"] &= cache_observed
+                if request.get("goodput"):
+                    goodput += 1
             task["complete"] = bool(task["complete"])
             if task["complete"] and task["calls"] != task["planned_turns"]:
                 raise RuntimeError("Agent 审计完整任务的轮数不闭合")
@@ -902,18 +436,7 @@ def replay_audit(path, plan=None):
                     or task["cached_tokens"] != (tokens["cached"] if tokens["cache_usage_complete"] else None)
                     or bool(task["usage_complete"]) != tokens["usage_complete"]
                     or bool(task["cache_usage_complete"]) != tokens["cache_usage_complete"]):
-                differences = {
-                    "goodput_requests": (task["goodput_requests"], goodput),
-                    "goodput_task": (bool(task["goodput_task"]), expected_goodput_task),
-                    "prompt_tokens": (task["prompt_tokens"], tokens["in"]),
-                    "completion_tokens": (task["completion_tokens"], tokens["out"]),
-                    "cached_tokens": (task["cached_tokens"], tokens["cached"] if tokens["cache_usage_complete"] else None),
-                    "usage_complete": (bool(task["usage_complete"]), tokens["usage_complete"]),
-                    "cache_usage_complete": (bool(task["cache_usage_complete"]), tokens["cache_usage_complete"]),
-                }
-                differences = {key: value for key, value in differences.items() if value[0] != value[1]}
-                raise RuntimeError("Agent 审计任务 Token/SLO 与逐请求不一致: "
-                                   f"worker={task['worker']} session={task['session_id']} fields={differences}")
+                raise RuntimeError("Agent 审计任务 Token/SLO 与逐请求不一致")
             record = {key: task[key] for key in TASK_COLUMNS}
             record.update(task_started=task["task_started_ts"],
                           task_finished=task["task_finished_ts"], tokens=tokens)
@@ -969,12 +492,9 @@ def one_worker(wid, plan, corpus, ends_at, stats, steady, warmup_s, t_start, ste
     timeout = int(plan.get("read_timeout") or 600)
     n_turns = int(plan["turns"])
     responses_by_session = {}
+    previous = None
     slot = 0
-    max_tasks = plan.get("max_natural_tasks")
-    if max_tasks is not None and (isinstance(max_tasks, bool)
-                                  or not isinstance(max_tasks, int) or max_tasks <= 0):
-        raise ValueError("max_natural_tasks 必须为正整数，不能在第一任务关闭后开始第二个任务")
-    while time.time() < ends_at and (max_tasks is None or slot < max_tasks):
+    while time.time() < ends_at:
         slot += 1
         sid = f"w{wid}-s{slot}"
         sess = choose(corpus)
@@ -983,31 +503,21 @@ def one_worker(wid, plan, corpus, ends_at, stats, steady, warmup_s, t_start, ste
         task_tokens = {"in": 0, "out": 0, "cached": 0, "cached_observed": None,
                        "usage_complete": True, "cache_usage_complete": True}
         task_started = time.time()
-        previous_request_info = {"request": None, "response": None}
         for turn in range(n_turns):
             # ends_at 只阻止 worker 创建下一项任务；已派发任务的所有回合自然闭合。
             user = sess["turns"][turn % len(sess["turns"])]
-            if plan.get("tool_execution") == "simulated_context_only":
-                messages = make_messages(sess["system"], history, user, plan)
-                validate_fixed_agent_context(messages, plan, turn)
-            else:
-                messages = make_messages(sess["system"], history, user)
-            previous_assistant = [item for item in history if item["role"] == "assistant"]
-            previous = previous_assistant[-1]["content"] if previous_assistant else None
-            if turn > 0 and previous is None:
-                raise AssertionError("后续轮次缺本会话真实前序 assistant 响应")
-            if (plan.get("tool_execution") == "simulated_context_only"
-                    and turn > 0 and history[-1]["role"] != "tool"):
-                raise AssertionError("固定五轮历史不是真实 assistant 后的合成 tool 消息")
-            r = stream_chat(plan["url"], key, plan["model"], messages, max_tokens, timeout=timeout,
-                tool_choice="none" if plan.get("tool_execution") == "simulated_context_only" else None)
+            messages = make_messages(sess["system"], history, user)
+            # glitches/setup errors must fail this tier rather than silently completing.
+            previous = history[-1]["content"] if history else None
+            # 上一轮的 assistant 必须来自该会话真实的上一次响应，不能换成种子语料。
+            if (history and len(history) % 2 == 0
+                    and history[-1]["role"] != "assistant"):
+                raise AssertionError("历史回填角色错位，不是模型 assistant 响应")
+            r = stream_chat(plan["url"], key, plan["model"], messages, max_tokens, timeout=timeout)
             finished = time.time()
             # 保留未经预热裁剪的相对时刻；预热请求不能错误落在 steady 的 0 秒边界。
             elapsed_relative = finished - t_start - warmup_s
             lat, ttft, err = r["lat_ms"], r["ttft_ms"], r["error"]
-            stream_terminal_observed = bool(r.get("finish_reason") and r.get("stream_terminal_observed"))
-            if err is None and not stream_terminal_observed:
-                err = "stream_integrity_error"
             calls += 1
             busy += lat or 0
             for token_name in ("in", "out", "cached"):
@@ -1023,42 +533,19 @@ def one_worker(wid, plan, corpus, ends_at, stats, steady, warmup_s, t_start, ste
             history_verified = (previous is None
                                 or previous == responses_by_session.get(sid, {}).get("last_response"))
             sha = hashlib.sha256(r["content"].encode()).hexdigest()
-            keep = slot == 1
-            trace = request_trace_chain(
-                messages, plan, turn,
-                previous_request_sha=(previous_request_info["request"] if turn else None),
-                previous_response_sha=(previous_request_info["response"] if turn else None))
-            if turn:
-                trace["parent_response"] = {
-                    "content": previous,
-                    "request_structure_sha256": previous_request_info["request"],
-                }
+            keep = slot == 1 and wid == 0
             relative = elapsed_relative
             tpot = ((lat - ttft) / max(1, r["out_tok"] - 1)
                     if success and lat is not None and ttft is not None else None)
             slo = plan.get("slo_limits") or {}
-            tool_context_valid = (plan.get("tool_execution") == "simulated_context_only"
-                                  and trace.get("tool_context") == "synthetic_not_executed"
-                                  and trace.get("request_structure_sha256") == request_structure_sha256(messages)
-                                  and (validate_fixed_agent_context(messages, plan, turn) or True))
-            # 普通 legacy 会话没有合成 tool 上下文，其 Goodput 不得被
-            # simulated_context-only 合同的额外约束误判为失败。
-            tool_context_required = plan.get("tool_execution") == "simulated_context_only"
             request_pass = bool(
-                success and r.get("usage_observed")
-                and (not tool_context_required or tool_context_valid)
-                and stream_terminal_observed is True
-                and ttft is not None and not err
-                and request_latency_pass(ttft, tpot, lat, slo))
+                success and r.get("usage_observed") and ttft is not None and not err
+                and ttft <= slo_limit(slo, "ttft_p99_ms", 1500)
+                and tpot is not None and tpot <= slo_limit(slo, "tpot_p99_ms", 30)
+                and (slo.get("e2e_p95_ms") is None
+                     or (lat is not None and lat <= float(slo["e2e_p95_ms"]))))
             if request_pass:
                 goodput_request_count += 1
-            trace["tool_context_valid"] = tool_context_valid
-            trace["model_output_evidence"] = {key: r.get(key) for key in
-                ("content_chars", "reasoning_chars", "token_output_channel")}
-            if not success:
-                trace["stream_response_evidence"] = r.get("stream_response_evidence") or {
-                    "terminal_sse_tail": "", "usage_fields": [],
-                    "note": "pre-terminal HTTP/network error has no successful usage response"}
             with _LOCK:
                 for b in _buckets(stats, steady, finished, t_start, warmup_s, steady_end):
                     actual_pass = _request_record(b, {
@@ -1067,12 +554,7 @@ def one_worker(wid, plan, corpus, ends_at, stats, steady, warmup_s, t_start, ste
                         "cached": r.get("cached_tok"), "cache_observed": bool(r.get("cache_usage_observed")),
                         "usage_observed": bool(r.get("usage_observed")), "slo": slo,
                         "ttft": ttft, "lat": lat, "tpot": tpot, "itl": r.get("itl_ms"),
-                        "error": err, "goodput": request_pass,
-                        "tool_context_required": tool_context_required,
-                        "tool_context_valid": tool_context_valid,
-                        "expected_tool_messages_per_task": (int(plan["turns"]) - 1
-                            if plan.get("tool_execution") == "simulated_context_only" else None),
-                    "stream_terminal_observed": stream_terminal_observed})
+                        "error": err, "goodput": request_pass})
                     if actual_pass != request_pass:
                         raise AssertionError("请求 SLO 执行判定与共享证据规则不一致")
             _save({"ts": finished, "worker": wid, "session_id": sid, "turn": turn,
@@ -1083,33 +565,17 @@ def one_worker(wid, plan, corpus, ends_at, stats, steady, warmup_s, t_start, ste
                    "finish_reason": r.get("finish_reason"), "content_chars": len(r["content"]),
                    "response_sha256": sha, "history_verified": int(history_verified),
                    "request_audit": json.dumps(messages, ensure_ascii=False) if keep else None,
-                   "response_audit": json.dumps({"content": r["content"],
-                       "parent_content": previous or "",
-                       "request_failed": bool(err)}, ensure_ascii=False) if keep else None,
-                   "trace_audit": json.dumps(trace, ensure_ascii=False),
+                   "response_audit": r["content"] if keep else None,
+                   "trace_audit": json.dumps({"planned_turns": n_turns, "response_history_before": history},
+                                                ensure_ascii=False) if keep else None,
                    "itl_ms": r.get("itl_ms"),
                    "usage_observed": int(bool(r.get("usage_observed"))),
-                   "cache_usage_observed": int(bool(r.get("cache_usage_observed"))),
-                   "request_structure_sha256": request_structure_sha256(messages),
-                   "stream_terminal_observed": int(stream_terminal_observed),
-                   "parent_request_sha256": trace["previous_request_structure_sha256"],
-                   "parent_response_sha256": trace["previous_response_sha256"],
-                   "parent_response": json.dumps(trace.get("parent_response"), ensure_ascii=False),
-                          "tool_context_valid": tool_context_valid,
-                   "expected_tool_messages_per_task": (int(plan["turns"]) - 1
-                       if plan.get("tool_execution") == "simulated_context_only" else None)})
+                   "cache_usage_observed": int(bool(r.get("cache_usage_observed")))})
             if not success:
                 errors += 1
                 break
-            previous_request_info = {"request": trace["request_structure_sha256"], "response": sha}
-            assistant = {"role": "assistant", "content": r["content"]}
-            if plan.get("tool_execution") == "simulated_context_only":
-                assistant, tool = synthetic_tool_association(turn)
-                assistant["content"] = r["content"]
-                tool["content"] = synthetic_tool_content(turn, plan)
-            history.extend([{"role": "user", "content": user}, assistant])
-            if plan.get("tool_execution") == "simulated_context_only":
-                history.append(tool)
+            history.extend([{"role": "user", "content": user},
+                            {"role": "assistant", "content": r["content"]}])
             responses_by_session[sid] = {"last_response": r["content"]}
             # think time 是用户等待，不属于 SLO 定义的 Agent E2E。
             if turn + 1 < n_turns:
@@ -1149,14 +615,7 @@ def one_worker(wid, plan, corpus, ends_at, stats, steady, warmup_s, t_start, ste
 
 def _request_record(b, request):
     """执行侧与审计重放共用逐请求规则；两者使用同一个原始证据合同。"""
-    # error stays the immutable upstream result; processing_error adds the
-    # client's derived rejection without ever counting a single request twice.
-    effective_error = request.get("processing_error")
-    if effective_error is None:
-        effective_error = request["error"] or (
-            None if request.get("stream_terminal_observed") else "stream_integrity_error")
-    error = effective_error
-    request["processing_error"] = effective_error
+    error = request["error"]
     ttft, lat = request["ttft"], request["lat"]
     slo = request.get("slo") or {}
     b["n"] += 1
@@ -1173,30 +632,15 @@ def _request_record(b, request):
     if not request["cache_observed"] and not error:
         b["cache_usage"].append("missing")
     passes = bool(not error and request.get("usage_observed")
-                  and request.get("stream_terminal_observed")
-                  and (request.get("tool_context_required") is not True
-                       or request.get("tool_context_valid"))
-                  and request_latency_pass(ttft, request["tpot"], lat, slo))
+                  and ttft is not None and request["tpot"] is not None
+                  and ttft <= slo_limit(slo, "ttft_p99_ms", 1500)
+                  and request["tpot"] <= slo_limit(slo, "tpot_p99_ms", 30)
+                  and (slo.get("e2e_p95_ms") is None or lat <= float(slo["e2e_p95_ms"])))
     request["goodput"] = passes
     b["requests"].append(request)
-    if request.get("tool_context_required") is True:
-        b["requests_with_expected_tool_context"] += int(bool(request.get("tool_context_valid")))
-    elif "tool_context_valid" in request:
-        # v1 普通会话的工具字段不是本轮五轮合同的认证证据。
-        b["requests_with_expected_tool_context"] += int(bool(request.get("tool_context_valid")))
-    if not request.get("stream_terminal_observed") and not request.get("error"):
-        # An upstream-success response lacking terminal evidence is one derived
-        # rejection, even though it never enters the technical-success subset.
-        b["stream_integrity_missing_success"] += 1
     if error:
-        b["unterminated_failed_requests"] += int(not request.get("stream_terminal_observed"))
         return False
     b["cache_usage_success"].append(bool(request["cache_observed"]))
-    # SQLite stores booleans as the integers 0/1. Treat either representation
-    # identically; successful rows have already passed the truthiness check.
-    terminal_evidence = bool(request.get("stream_terminal_observed"))
-    b["stream_integrity_evidence_success"] += int(terminal_evidence)
-    b["stream_integrity_missing_success"] += int(not terminal_evidence)
     b["ttft"].append(ttft)
     b["lat"].append(lat)
     for key in ("in", "out", "cached"):
@@ -1227,16 +671,9 @@ def _request_record(b, request):
 def aggregate(b, span, t0=0, measure_s=0, discard_s=0):
     n = b["n"]
     errors = sum(b["errs"].values())
-    if any(row.get("error") != row.get("processing_error")
-           and (row.get("error") is not None or row.get("processing_error") is not None)
-           for row in b["requests"]):
-        raise RuntimeError("Agent 派生流错误与原始错误身份不一致")
     session_count = b["sessions_completed"]
     tpot = [(la - tf) / max(1, out - 1) for la, tf, out in zip(b["lat"], b["ttft"], b["out_tok"])]
-    # 上游/网络错误保存在不可变 error 中；processing_error 是客户端完整性
-    # 拒绝的有效统计身份。一个请求只能因二者其一进入失败分母。
-    successful_rows = [row for row in b["requests"]
-                       if not row.get("processing_error", row["error"])]
+    successful_rows = [row for row in b["requests"] if not row["error"]]
     success = len(successful_rows)
     if any(row["in"] is None or row["out"] is None for row in successful_rows):
         raise RuntimeError("成功请求 Token 未知，拒绝聚合成已完成档")
@@ -1269,8 +706,6 @@ def aggregate(b, span, t0=0, measure_s=0, discard_s=0):
                 if vals and all(c is not None for c, _ in vals) and sum(p for _, p in vals) else None)
     return {
         "requests": n, "success": n - errors, "failed_requests": errors, "errors": errors,
-        "expected_tool_messages_per_task": next((row["expected_tool_messages_per_task"]
-            for row in b["requests"] if "expected_tool_messages_per_task" in row), None),
         "window_s": round(span, 1), "t_start": t0, "t_steady_start": t0 + discard_s if measure_s else None,
         "t_steady_end": t0 + discard_s + measure_s if measure_s else None,
         "t_end": t0 + discard_s + span if measure_s else t0 + span,
@@ -1298,9 +733,6 @@ def aggregate(b, span, t0=0, measure_s=0, discard_s=0):
         "avg_out_tok": round(statistics.mean(b["out_tok"]), 1) if b["out_tok"] else None,
         "in_tok_per_s": round(input_total / span, 2) if span > 0 else None,
         "input_tok_s": round(input_total / span, 2) if span > 0 else None,
-        "input_tpm": round(input_total * 60 / span, 3) if span > 0 else None,
-        "output_tpm": round(output_total * 60 / span, 3) if span > 0 else None,
-        "total_tpm": round((input_total + output_total) * 60 / span, 3) if span > 0 else None,
         "out_tok_per_s": round(output_total / span, 2) if span > 0 else None,
         "total_tok_per_s": round((input_total + output_total) / span, 2) if span > 0 else None,
         "total_tok_s": round((input_total + output_total) / span, 2) if span > 0 else None,
@@ -1320,17 +752,13 @@ def aggregate(b, span, t0=0, measure_s=0, discard_s=0):
                             if b["sessions_success"] + b["sessions_failed"] + b["sessions_partial"] else None,
         "task_e2e_p95_ms": round(percentile(b["session_durations"], .95), 1) if b["session_durations"] else None,
         "task_e2e_p99_ms": round(percentile(b["session_durations"], .99), 1) if b["session_durations"] else None,
-        "goodput_request_policy": "technical_success_with_complete_usage_terminal_and_optional_history;all_calls_pass_request_ttft_tpot_and_optional_request_e2e_max;task_busy_e2e_p95_target_separate_from_window_percentiles",
+        "goodput_request_policy": "complete_task_and_all_model_calls_pass_ttft_tpot_and_fallback_request_e2e",
         "successful_tasks_per_min": round(b["sessions_success"] * 60 / span, 2) if span > 0 else None,
         "goodput_tasks_per_min": round(b["goodput_tasks"] * 60 / span, 2) if span > 0 else None,
         "turns_per_session_avg": round(statistics.mean(b["session_turns"]), 1) if b["session_turns"] else None,
         "model_calls_per_session_avg": round(statistics.mean(b["session_calls"]), 1) if b["session_calls"] else None,
         "goodput_output_tokens": sum(b["goodput_output"]),
         "goodput_input_tokens": sum(b["goodput_input"]),
-        "goodput_input_tpm": round(sum(b["goodput_input"]) * 60 / span, 3) if span > 0 else None,
-        "goodput_output_tpm": round(sum(b["goodput_output"]) * 60 / span, 3) if span > 0 else None,
-        "goodput_total_tpm": round((sum(b["goodput_input"]) + sum(b["goodput_output"]))
-                                   * 60 / span, 3) if span > 0 else None,
         "goodput_cached_tokens": sum(b["goodput_cached"]),
         "goodput_output_tok_s": round(sum(b["goodput_output"]) / span, 2) if span > 0 else None,
         "goodput_input_tok_s": round(sum(b["goodput_input"]) / span, 2) if span > 0 else None,
@@ -1356,23 +784,11 @@ def aggregate(b, span, t0=0, measure_s=0, discard_s=0):
         "tpot_samples": b["tpot_samples"], "errors_by_type": dict(b["errs"]),
         "cache_usage_observed": bool(success) and not b["cache_usage"],
         "cache_observation_unavailable": cache_unknown,
-        "cache_observed_input_tokens": cache_observed_inputs if not cache_unknown else None,
-        "latency_evidence_success": sum(
-            1 for row in successful_rows
-            if all(row.get(key) is not None for key in ("ttft", "tpot", "lat", "in", "out"))),
-        "latency_evidence_from_goodput_subset": True,
-        "natural_terminal_tasks": len(b["tasks"]),
-        "requests_with_expected_tool_context": b["requests_with_expected_tool_context"],
-        "stream_integrity_evidence_success": b["stream_integrity_evidence_success"],
-        "stream_integrity_missing_success": b["stream_integrity_missing_success"],
-        "unterminated_failed_requests": b["unterminated_failed_requests"],
-        "task_denominator_scope": "effective_window_naturally_terminal_success_failed_partial",
         "goodput_task_cache_usage_count": sum(b["goodput_task_cache_usage_complete"]),
         "cache_usage_missing": len(b["cache_usage"]),
         "task_cache_accounting": ("all_complete_tasks_observed" if task_cache_complete
                                   else "unknown_missing_cache_usage_not_filled_with_zero"),
-        "simulated_tool_context": any(row.get("tool_context_required") for row in b["requests"]),
-        "tool_p95_ms": None,
+        "simulated_tool_context": True, "tool_p95_ms": None,
         "tool_slo_evidence": "missing_real_tool_execution",
         "cache_evidence_unavailable": cache_unknown,
         "task_cache_usage_complete": task_cache_complete,
@@ -1396,29 +812,9 @@ def aggregate(b, span, t0=0, measure_s=0, discard_s=0):
 
 
 def execute(plan, corpus, conc, audit_path):
-    if plan.get("tool_execution") == "simulated_context_only":
-        # Complete real import and initialization before health/dispatch/workers.
-        # This is offline work only; every synthetic turn still reuses the same
-        # exact token-bound tool payload rather than approximating its length.
-        from corpus_synth import load_tokenizer
-        for turn in range(int(plan["turns"]) - 1):
-            synthetic_tool_content(turn, plan)
-        if load_tokenizer(plan.get("tokenizer_path")) is None:
-            raise RuntimeError("Agent tokenizer cannot be empty before dispatch")
-    if plan.get("agent_corpus_manifest") is not None:
-        # main() generated this exact bound corpus. An execute() caller with a
-        # custom manifest also explicitly binds its own supplied input. Never
-        # discard either one and silently regenerate unbound prompt bytes.
-        bound, provenance = run_scoped_corpus(plan, corpus=corpus)
-        if bound != corpus or provenance.get("corpus_binding") not in {
-                "generated_run_namespace", "supplied_corpus_manifest"}:
-            raise RuntimeError("Agent supplied corpus and its immutable namespace binding differ")
     duration = int(plan.get("duration") or 900)
     measure = int(plan.get("measure_s") or duration)
-    warmup_value = plan.get("discard_s")
-    if not isinstance(warmup_value, (int, float)) or isinstance(warmup_value, bool) or warmup_value < 0:
-        raise ValueError("discard_s 必须为非负窗口秒数；用户停顿只使用 think_time_s")
-    warmup = int(warmup_value)
+    warmup = int(plan.get("discard_s") or max(0, duration - measure))
     if duration < warmup + measure:
         raise ValueError("duration 必须覆盖 discard_s + measure_s；短测试应显式缩短 measure_s")
     t0 = time.time()
@@ -1434,7 +830,7 @@ def execute(plan, corpus, conc, audit_path):
         ("duration", str(duration)),
         ("t_start", repr(t0)), ("warmup_s", repr(warmup)), ("measure_s", repr(measure)),
         ("slo_limits", json.dumps(plan.get("slo_limits") or {}, sort_keys=True)),
-        ("audit_contract", "agent-audit-v2" if plan.get("tool_execution") == "simulated_context_only" else "agent-audit-v1")])
+        ("audit_contract", "agent-audit-v1")])
     _AUDIT["con"].commit()
     failures = []
     try:
@@ -1460,13 +856,10 @@ def execute(plan, corpus, conc, audit_path):
         elapsed = time.time() - t0
         flat = aggregate(stats, elapsed, t0)
         steady_flat = aggregate(steady, measure, t0, measure_s=measure, discard_s=warmup)
-        steady_flat.update(discard_s=warmup, measure_s=measure,
-                           natural_terminal_tasks_audited=True)
+        steady_flat.update(discard_s=warmup, measure_s=measure)
         result = {"sid": plan["sid"], "concurrency": conc, "status": "completed",
-                  "model": plan["model"], "form": "agent",
-                  "concurrency_contract": result_contract(plan),
+                  "concurrency_contract": "goodput-v1",
                   "schema_version": "capacity-v4", "t_start": t0, "t_end": time.time(),
-                  "reverify_attempt": int(plan.get("reverify_attempt") or 0),
                   "duration_planned": duration, "warmup_planned": warmup,
                   "elapsed_s": elapsed, "wall_s": elapsed, "discard_s": warmup,
                   "measure_s": measure, "slo_profile": plan.get("slo_profile"),
@@ -1474,16 +867,13 @@ def execute(plan, corpus, conc, audit_path):
                   "capacity_unit": plan.get("capacity_unit"), "max_tokens": plan["max_tokens"],
                   "session_template": plan.get("session_template"), "flat": flat, "steady": steady_flat,
                   "model": plan["model"], "url": plan["url"], "errors_by_type": {},
-                  "audit_file": os.path.basename(audit_path),
-                  "observed_system_validated_against_run_scoped_corpus": bool(plan.get("agent_corpus_manifest"))}
+                  "audit_file": os.path.basename(audit_path)}
         if duration < 900:
             result["flat"]["sample_flag"] = "短窗冒烟；禁止纳入正式 C*、goodput 或 SLO 结论"
             result["steady"]["sample_flag"] = result["flat"]["sample_flag"]
         mins = int(plan.get("min_success_requests") or 0)
         if mins and steady_flat["success"] < mins:
-            advisory = f"稳态成功请求 {steady_flat['success']} < {mins}，分位数低置信度"
-            result["flat"]["sample_flag"] = advisory
-            result["steady"]["sample_flag"] = advisory
+            result["flat"]["sample_flag"] = f"稳态成功请求 {steady_flat['success']} < {mins}，分位数低置信度"
         # 关闭 writers 后才固化审计身份；JSON 是派生摘要，审计是原始证据。
         _AUDIT["con"].commit()
         _AUDIT["con"].close()
@@ -1492,8 +882,7 @@ def execute(plan, corpus, conc, audit_path):
         replayed = replay_audit(audit_path, plan)
         replay_flat = aggregate(replayed[0], elapsed, t0)
         replay_steady = aggregate(replayed[1], measure, t0, measure_s=measure, discard_s=warmup)
-        replay_steady.update(discard_s=warmup, measure_s=measure,
-                             natural_terminal_tasks_audited=True)
+        replay_steady.update(discard_s=warmup, measure_s=measure)
         def comparable(summary):
             # 原始任务轨迹由 SQLite 独立验收；摘要不重复携带数据库行副本。
             # 低样本是上层配置派生的提示，不是原始请求/任务/Token 事实。
@@ -1510,7 +899,7 @@ def execute(plan, corpus, conc, audit_path):
                 raise RuntimeError(f"Agent {scope} 与审计重放不一致: {difference}")
         if int(replay_metadata["concurrency"]) != conc or float(replay_metadata["duration"]) != duration:
             raise RuntimeError("Agent 审计并发或 duration 与执行参数不符")
-        result.update(audit_contract=replay_metadata["audit_contract"], audit_sha256=sha256_file(audit_path),
+        result.update(audit_contract="agent-audit-v1", audit_sha256=sha256_file(audit_path),
                       audit_bytes=os.path.getsize(audit_path), audit_request_rows=replayed[0]["n"],
                       audit_task_rows=len(replayed[0]["tasks"]), audit_steady_request_rows=replayed[1]["n"],
                       audit_steady_task_rows=len(replayed[1]["tasks"]))
@@ -1539,78 +928,6 @@ def closed_audit_t_end(audit_path):
     return float(task_rows[1])
 
 
-def run_scoped_corpus(plan, corpus=None):
-    """Bind either a generated run namespace or explicitly supplied corpus bytes.
-
-    Legacy plans deliberately retain their original bytes. A separate
-    reproduction/replay manifest can bind caller-supplied deterministic bytes;
-    it does not authorize changing the normal production run namespace. Token
-    accounting always uses server usage, never this local prompt computation.
-    """
-    from corpus_synth import generate
-    manifest = plan.get("agent_corpus_manifest")
-    if manifest is not None and corpus is not None:
-        required = {"schema", "scenario_id", "run_id", "corpus_sha256"}
-        # External/replay inputs have a four-field binding; generated inputs
-        # retain the full namespace/seed/size manifest. Current execute() inputs
-        # are deeply copied so namespace decoration cannot mutate the caller.
-        external_manifest = set(manifest) == required
-        if (manifest.get("schema") != "agent-run-scoped-corpus-v1"
-                or manifest.get("scenario_id") != plan.get("sid")
-                or manifest.get("run_id") != plan.get("run_id")
-                or not external_manifest and set(manifest) != required | {
-                    "seed", "system_scale", "sessions", "namespace_sha256", "system_marker_sha256"}):
-            raise RuntimeError("Agent supplied-corpus manifest does not match this plan identity")
-        corpus = copy.deepcopy(corpus)
-        if not external_manifest:
-            namespace = json.dumps({"scenario_id": manifest["scenario_id"], "run_id": manifest["run_id"]},
-                                   ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            marker = "\n[measurement-namespace:" + namespace + "]\n"
-            if (hashlib.sha256(namespace.encode()).hexdigest() != manifest.get("namespace_sha256")
-                    or hashlib.sha256(marker.encode()).hexdigest() != manifest.get("system_marker_sha256")
-                    or manifest.get("seed") != int(plan.get("seed") or 20261103)
-                    or manifest.get("system_scale") != int(plan.get("system_scale") or 1600)
-                    or manifest.get("sessions") != len(corpus)):
-                raise RuntimeError("Agent generated namespace or size does not match supplied input")
-            for index, session in enumerate(corpus):
-                if not session["system"].startswith(marker + "session=" + str(index) + "\n"):
-                    raise RuntimeError("Agent generated input lacks its exact indexed namespace marker")
-        digest = hashlib.sha256(json.dumps(corpus, ensure_ascii=False,
-                                           sort_keys=True).encode()).hexdigest()
-        if manifest.get("corpus_sha256") != digest:
-            raise RuntimeError("Agent supplied corpus differs from its immutable prompt digest")
-        return corpus, dict(manifest, corpus_binding=(
-            "supplied_corpus_manifest" if external_manifest else "generated_run_namespace"))
-    corpus = generate(n_sessions=int(plan.get("agent_sessions") or 64),
-                      seed=int(plan.get("seed") or 20261103),
-                      system_scale=int(plan.get("system_scale") or 1600)) \
-        if corpus is None else copy.deepcopy(corpus)
-    if manifest is None:
-        return corpus, None
-    if (manifest.get("schema") != "agent-run-scoped-corpus-v1"
-            or manifest.get("scenario_id") != plan.get("sid")
-            or manifest.get("run_id") != plan.get("run_id")
-            or manifest.get("seed") != int(plan.get("seed") or 20261103)
-            or manifest.get("system_scale") != int(plan.get("system_scale") or 1600)
-            or manifest.get("sessions") != len(corpus)):
-        raise RuntimeError("Agent corpus namespace, seed and run identity are not bound to this plan")
-    namespace = json.dumps({"scenario_id": manifest["scenario_id"], "run_id": manifest["run_id"]},
-                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    if hashlib.sha256(namespace.encode()).hexdigest() != manifest.get("namespace_sha256"):
-        raise RuntimeError("Agent corpus namespace digest mismatch")
-    marker = "\n[measurement-namespace:" + namespace + "]\n"
-    if hashlib.sha256(marker.encode()).hexdigest() != manifest.get("system_marker_sha256"):
-        raise RuntimeError("Agent corpus marker digest mismatch")
-    for index, session in enumerate(copy.deepcopy(corpus)):
-        session["system"] = marker + "session=" + str(index) + "\n" + session["system"]
-        corpus[index]["system"] = session["system"]
-    digest = hashlib.sha256(json.dumps(corpus, ensure_ascii=False,
-                                       sort_keys=True).encode()).hexdigest()
-    if digest != manifest.get("corpus_sha256"):
-        raise RuntimeError("Agent corpus bytes differ from the plan's immutable prompt digest")
-    return corpus, dict(manifest, corpus_binding="generated_run_namespace")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("plan")
@@ -1629,15 +946,8 @@ def main():
     if args.measure:
         plan["measure_s"] = args.measure
     plan["slo_limits"] = dict(DEFAULT_AGENT_SLO, **(plan.get("slo_limits") or {}))
-    corpus, _ = run_scoped_corpus(plan)
-    if plan.get("tool_execution") == "simulated_context_only":
-        # Preflight completes even when main()'s health check is bypassed by the
-        # controller. Neither a worker nor the network sees a cold tokenizer.
-        from corpus_synth import load_tokenizer
-        for turn in range(int(plan["turns"]) - 1):
-            synthetic_tool_content(turn, plan)
-        if load_tokenizer(plan.get("tokenizer_path")) is None:
-            raise RuntimeError("Agent tokenizer cannot be empty before health or dispatch")
+    from corpus_synth import generate
+    corpus = generate(n_sessions=64, system_scale=int(plan.get("system_scale") or 1600))
     if not args.skip_health and not health(plan["url"], plan.get("api_key") or (plan.get("api_keys") or [""])[0], plan["model"]):
         print(RESULT_PREFIX + json.dumps({"sid": plan["sid"], "concurrency": args.conc,
                                            "status": "deferred", "reason": "health probe failed 3x"}))
