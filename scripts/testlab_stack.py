@@ -8,7 +8,8 @@
 
 用法:
   python scripts/testlab_stack.py start                 # 后台起全部(已在跑的自动跳过)
-  python scripts/testlab_stack.py start --only 8200     # 只起某一个
+  python scripts/testlab_stack.py start --only 8200     # 只起某一个;完整流程用 start 不带 --only
+  python scripts/testlab_stack.py start --no-mcp        # 显式跳过 MCP 编排,最终状态标记降级
   python scripts/testlab_stack.py start --foreground    # 前台起并跟随日志,Ctrl+C 一起停
   python scripts/testlab_stack.py status                # 进程 + 健康检查
   python scripts/testlab_stack.py stop                  # 停全部
@@ -22,17 +23,26 @@ DeepSeek Harness headless 入口(B 档 A/B 试验):
     DSH_HOME=data/dsh_profile_web_agent/home。
   → 网关/key 由 .credentials.yaml 与 .env 提供(KIMI_K3_API_KEY)。
 
+默认启动链:
+  backend :8200 健康 -> 前端依赖/构建/standalone -> enabled MCP
+  -> LangGraph :2026 -> queue workers。web_mode=start 时,若需要启动新前端,自动安装缺失的
+  web 依赖,按源码与公开环境 fingerprint 复用或构建生产产物,再发布到
+  web/.next-web。健康前端直接复用,不替换其运行目录。
+
+  process_alive 仅代表 MCP 进程/端口状态,不代表工具调用已验收。stdio、
+  没有 command 的远程服务不需要 launcher 拉起;所有 enabled 项都要通过
+  客户端连接并读取工具列表。该握手不等于业务工具调用已验收。
+  MCP 注册表不可读、已启用托管项启动或工具握手失败时完整 start 返回非零,不继续
+  启动 LangGraph/worker。status 同时呈现 HTTP 服务与 enabled MCP。
+
 Linux 部署提示:
-  - 生产环境前端建议先 `cd web && npm ci && npm run build`,再 `--web-mode start`;
+  - 首次启动自动执行 npm run build;无需手工预制生产 frontend;
   - 需要开机自启时把 `start --foreground` 交给 systemd/supervisor 托管即可。
 
 补充:
-  - dev 模式偶尔会因 web/.next 缓存膨胀让所有新路由挂死(11 月修过一次),
-    根因清缓存也没用。生产模式把 .next 当作 build 产物,不存在重复编译问题,
-    性能稳定(10-50ms/页),改用 `--web-mode start` 起 web 即可根治;
-  - 生产前端需要先 `npm run build`(或等效手动 next build)构建;
+  - --web-mode dev 才使用 Next 开发服务器,仅建议前端调试使用;
   - 构建只写 web/.next-build，不修改 web/.next-web 中运行的 standalone；
-  - restart --only 3782 时把构建的 standalone 复制到 .next-web 并启动。
+  - restart --only 3782 按需构建并把 standalone 复制到 .next-web 再启动。
 """
 
 from __future__ import annotations
@@ -56,7 +66,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Python initially adds only scripts/, not the source project root.
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+from deeptutor.runtime.home import DEEPTUTOR_HOME_ENV
+os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
 
+from deeptutor.runtime import launcher as app_launcher
 from deeptutor.runtime.standalone_runtime import (
     DEFAULT_PRODUCTION_DIST_DIR,
     DEFAULT_STANDALONE_RUNTIME_DIRNAME,
@@ -127,14 +140,29 @@ def _web_command(web_mode: str) -> list[str]:
     return [node, "./scripts/dev.mjs", "-p", "3782"]
 
 
-def _prepare_web_runtime() -> None:
-    prepare_standalone_runtime(
-        REPO_ROOT / "web",
-        dist_dir=os.environ.get("DEEPTUTOR_NEXT_DIST_DIR", DEFAULT_PRODUCTION_DIST_DIR),
+def _build_web_runtime() -> tuple[Path, str]:
+    """Prepare dependencies and a completed build without touching the live web."""
+    source = REPO_ROOT / "web"
+    dist_dir = os.environ.get("DEEPTUTOR_NEXT_DIST_DIR", DEFAULT_PRODUCTION_DIST_DIR)
+    npm = shutil.which("npm")
+    node = shutil.which("node")
+    if not npm or not node:
+        raise RuntimeError("生产前端需要 Node.js 20+ 与 npm 在 PATH 中")
+    print("  ▶ 检查前端依赖与生产构建 fingerprint", flush=True)
+    app_launcher._ensure_web_dependencies(source, npm)
+    api_base, auth_enabled = app_launcher._source_frontend_settings(REPO_ROOT)
+    app_launcher._ensure_source_production_build(
+        source, npm, api_base=api_base, auth_enabled=auth_enabled, dist_dir=dist_dir,
     )
+    return source, dist_dir
 
 
-def build_services(web_mode: str = "dev") -> list[Service]:
+def _prepare_web_runtime() -> None:
+    source, dist_dir = _build_web_runtime()
+    prepare_standalone_runtime(source, dist_dir=dist_dir)
+
+
+def build_services(web_mode: str = "start") -> list[Service]:
     # 独立 worker 进程数(共享 PG 队列,FOR UPDATE SKIP LOCKED 原子认领):
     # 0 = 单进程内嵌队列(老行为);>0 时 :2026 退化纯 API(LANGGRAPH_API_ONLY=1),
     # 执行全部交给 langgraph_worker_N(健康端口 2027、2028...)。
@@ -215,6 +243,7 @@ def child_env() -> dict[str, str]:
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env.setdefault("PYTHONUNBUFFERED", "1")
+    env[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
     # 项目内可写的 temp 目录,避免沙箱对系统 Temp 的写限制
     proj_tmp = REPO_ROOT / "data" / "tmp"
     proj_tmp.mkdir(parents=True, exist_ok=True)
@@ -469,34 +498,146 @@ def wait_healthy(service: Service, pid: int | None, timeout: float) -> bool:
 
 
 # --------------------------------------------------------------------------- #
+# MCP 注册表编排(完整启动验证进程与工具握手;status 不发起新连接)
+# --------------------------------------------------------------------------- #
+def mcp_api(path: str, method: str = "GET", timeout: int = 30) -> dict | list:
+    request = urllib.request.Request(f"http://127.0.0.1:8200{path}", method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _mcp_client_config(entry: dict) -> bool:
+    transport = str(entry.get("transport") or "")
+    if transport == "stdio":
+        return bool(str(entry.get("command") or "").strip())
+    return transport in ("sse", "streamable_http") and bool(
+        str(entry.get("url") or "").strip()
+    )
+
+
+def _mcp_tool_connection_ok(entry: dict) -> bool:
+    """The start endpoint only waits for a socket; MCP needs a real handshake."""
+    slug = str(entry.get("slug") or entry.get("id") or "?")
+    try:
+        result = mcp_api(f"/api/v2/mcp-servers/{entry['id']}/test", "POST", 150)
+    except Exception as exc:
+        print(f"  ❌ {slug}: 客户端连接测试失败: {exc}", flush=True)
+        return False
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        error = result.get("error") if isinstance(result, dict) else result
+        print(f"  ❌ {slug}: 工具列表读取失败: {error}", flush=True)
+        return False
+    print(f"  ✅ {slug}: 客户端工具连接成功 ({result.get('tools_count', '?')} 个工具)", flush=True)
+    return True
+
+
+def ensure_mcps() -> bool:
+    try:
+        payload = mcp_api("/api/v2/mcp-servers", timeout=15)
+    except Exception as exc:
+        print(f"  ❌ MCP 注册表读取失败: {exc}", flush=True)
+        return False
+    items = payload.get("items", payload) if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        print("  ❌ MCP 注册表响应格式错误: items 必须是数组", flush=True)
+        return False
+    all_ok = True
+    for entry in items:
+        if not isinstance(entry, dict):
+            print("  ❌ MCP 注册表包含非对象记录", flush=True)
+            all_ok = False
+            continue
+        if not entry.get("enabled"):
+            continue
+        slug = str(entry.get("slug") or entry.get("id") or "?")
+        if not _mcp_client_config(entry):
+            print(f"  ❌ {slug}: transport/command/url 配置不完整", flush=True)
+            all_ok = False
+            continue
+        if not str(entry.get("id") or "").strip():
+            print(f"  ❌ {slug}: 注册表记录缺少 id", flush=True)
+            all_ok = False
+            continue
+        process_alive = entry.get("process_alive")
+        if process_alive is True:
+            all_ok = _mcp_tool_connection_ok(entry) and all_ok
+            continue
+        if process_alive is None:
+            # stdio is spawned by its client; a remote HTTP server has no
+            # launcher-owned process. Neither is a reason to skip the handshake.
+            all_ok = _mcp_tool_connection_ok(entry) and all_ok
+            continue
+        if process_alive is not False:
+            print(f"  ❌ {slug}: process_alive 状态无效: {process_alive!r}", flush=True)
+            all_ok = False
+            continue
+        try:
+            result = mcp_api(f"/api/v2/mcp-servers/{entry['id']}/start", "POST", 75)
+        except Exception as exc:
+            print(f"  ❌ {slug}: 启动失败: {exc}", flush=True)
+            all_ok = False
+            continue
+        if not isinstance(result, dict) or result.get("alive") is not True or result.get("ok") is not True:
+            message = result.get("message") if isinstance(result, dict) else result
+            print(f"  ❌ {slug}: 进程/端口未就绪: {message or '查看 MCP 日志'}", flush=True)
+            all_ok = False
+        else:
+            print(f"  ✅ {slug}: 本机托管进程/端口已就绪 (PID {result.get('pid', '?')})", flush=True)
+            all_ok = _mcp_tool_connection_ok(entry) and all_ok
+    return all_ok
+
+
+# --------------------------------------------------------------------------- #
 # 子命令
 # --------------------------------------------------------------------------- #
-def selected_services(args: argparse.Namespace) -> list[Service]:
-    modes = {"start", "restart", "stop"}
+def selected_services(
+    args: argparse.Namespace, *, include_dependencies: bool = True
+) -> tuple[list[Service], set[str]]:
+    """Return ordered start targets and the user's explicit target keys.
+
+    ``stop`` deliberately uses explicit targets only: restoring a dependency
+    for one worker must not let its restart kill the shared backend or API.
+    ``status`` has the same explicit-target rule, but skips process records.
+    """
     single = os.environ.get("TESTLAB_SUPERVISED_WORKER")
     if single:
         if single not in {"langgraph_worker_1", "langgraph_worker_2"}:
             raise SystemExit("TESTLAB_SUPERVISED_WORKER 只允许两个 queue worker key")
         if os.environ.get("TESTLAB_SUPERVISED_MODE") != "foreground":
             raise SystemExit("由托管器启动的 worker 必须以前台方式运行，禁止后台遗留")
-        if getattr(args, "action", None) not in modes:
+        if getattr(args, "action", None) not in {"start", "restart", "stop"}:
             raise SystemExit("worker 托管环境只允许 start/restart/stop")
         setattr(args, "foreground", True)
         setattr(args, "only", single)
-    services = build_services(args.web_mode)
-    if single:
-        return [service for service in services if service.key == single]
+    all_services = build_services(args.web_mode)
     if args.only:
-        wanted = {x.strip() for x in args.only.split(",") if x.strip()}
-        services = [s for s in services if s.key in wanted or str(s.port) in wanted]
+        wanted = {item.strip() for item in args.only.split(",") if item.strip()}
+        services = [
+            service for service in all_services
+            if service.key in wanted or str(service.port) in wanted
+        ]
         if not services:
             raise SystemExit(f"未知服务: {args.only}")
-    return services
+    else:
+        services = all_services
+    explicit_keys = {service.key for service in services}
+    selected_keys = set(explicit_keys)
+    if include_dependencies and getattr(args, "action", "start") in {"start", "restart"}:
+        if any(key.startswith("langgraph_worker_") for key in selected_keys):
+            selected_keys.add("langgraph_2026")
+        if "langgraph_2026" in selected_keys:
+            selected_keys.add("backend_8200")
+    start_priority = {"backend_8200": 0, "web_3782": 1, "langgraph_2026": 2}
+    return sorted(
+        (service for service in all_services if service.key in selected_keys),
+        key=lambda item: start_priority.get(item.key, 3),
+    ), explicit_keys
 
 
 def cmd_start(args: argparse.Namespace) -> int:
     try:
-        services = selected_services(args)
+        services, _explicit_keys = selected_services(args)
     except SystemExit as exc:
         print(f"❌ {exc}")
         return 2
@@ -504,66 +645,137 @@ def cmd_start(args: argparse.Namespace) -> int:
         if not health_ok(Service("langgraph_api", "langgraph API", 2026, "/ok")):
             print("❌ :2026 LangGraph API 不可达，拒绝启动 worker")
             return 3
-        service = services[0]
+        service = next(
+            service for service in services
+            if service.key == os.environ["TESTLAB_SUPERVISED_WORKER"]
+        )
         if port_in_use(service.port):
             print(f"❌ 托管 worker 的 port {service.port} 已占用；请先确认实际进程再启动")
             return 3
         print(f"▶ 前台托管 {service.name}；不启动重复进程，不代表 Windows 服务已注册", flush=True)
         return start_queue_worker(service)
-    if args.only:
-        wanted = {x.strip() for x in args.only.split(",") if x.strip()}
-        services = [s for s in services if s.key in wanted or str(s.port) in wanted]
-        if not services:
-            print(f"❌ 未知服务: {args.only}(可选 8200/2026/3782 或 key)")
-            return 2
-
+    full_stack = not args.only
     failures: list[str] = []
     launched: list[tuple[Service, int]] = []
-
+    mcp_prepared = getattr(args, "_restart_mcp_preflight_done", False)
+    mcp_ok = True
+    if (
+        full_stack
+        and all(health_ok(service) for service in services)
+        and args.mcp
+    ):
+        # A completely healthy stack must prove MCP readiness before declaring
+        # success; prepare it before the per-service loop, not at its tail.
+        mcp_ok = ensure_mcps()
+        mcp_prepared = True
+        failures.extend([] if mcp_ok else ["enabled MCP"])
     for service in services:
         print(f"▶ {service.name}")
 
-        if health_ok(service):
+        if failures and not service.key.startswith("langgraph_"):
+            continue
+        already_healthy = health_ok(service)
+        if already_healthy:
             print("  ✅ 已在运行且健康,跳过")
+        elif service.key.startswith("langgraph_") and args.mcp and not mcp_prepared and not failures:
+            if not health_ok(Service(
+                "backend_readiness", "backend :8200", 8200, "/health"
+            )):
+                print("  ❌ backend :8200 尚未就绪,不能编排 MCP/LangGraph", flush=True)
+                failures.append("backend :8200 未就绪")
+                break
+            # Start/test MCP before the freshly needed agent child, never after.
+            mcp_ok = ensure_mcps()
+            mcp_prepared = True
+            if not mcp_ok:
+                print("  ❌ enabled MCP 未全部就绪;拒绝继续启动 LangGraph/worker", flush=True)
+                failures.append("enabled MCP")
+                break
+        if already_healthy:
             continue
 
-        existing = read_pid(service)
+        # Refuse an unverified or unoccupied-by-us child before any spawn.
+        try:
+            existing = read_pid(service)
+        except (OSError, RuntimeError) as exc:
+            print(f"  ❌ 进程身份无法核验,拒绝拉起替代进程: {exc}", flush=True)
+            failures.append(f"{service.name} 进程身份待核验")
+            break
+            continue
         if existing:
             print(f"  ↩ 发现上次残留进程 PID {existing},先停掉")
-            terminate(service, existing)
+            if not terminate(service, existing):
+                failures.append(f"{service.name} 残留 PID 未核实或未停止")
+                if full_stack:
+                    break
+                continue
             clear_pid(service)
         elif port_in_use(service.port):
             print(f"  ❌ 端口 {service.port} 被其他进程占用(非本脚本启动),请先处理")
             failures.append(service.name)
+            break
             continue
 
-        # Only copy when a new frontend is actually about to start. Merely
-        # inspecting commands or finding a healthy server must not touch it.
-        if service.port == 3782 and args.web_mode == "start":
+        if service.key == "web_3782" and args.web_mode == "start":
             try:
                 _prepare_web_runtime()
-            except (OSError, ValueError) as exc:
-                print(f"  ❌ {exc}")
+            except (OSError, ValueError, RuntimeError, SystemExit) as exc:
+                print(f"  ❌ 前端生产构建/发布失败: {exc}")
                 failures.append(service.name)
+                if full_stack:
+                    break
                 continue
 
-        pid = spawn(service)
+        try:
+            pid = spawn(service)
+        except OSError as exc:
+            print(f"  ❌ 无法拉起进程: {exc};查看日志: {service.log_file}", flush=True)
+            failures.append(service.name)
+            break
+            continue
         if wait_healthy(service, pid, service.startup_timeout):
             print("  ✅ 就绪")
             launched.append((service, pid))
         else:
             print(f"  ❌ 启动失败/超时,查看日志: {service.log_file}")
             failures.append(service.name)
+            break
+
+
+    # Reused backend+LangGraph+workers still need a registry reconciliation:
+    # a new or restored enabled MCP must not remain stopped just because no
+    # fresh child was necessary on this invocation. Do it early enough that
+    # a completely cold start gets its local MCP before app requests arrive.
+    if full_stack and args.mcp and not mcp_prepared and not failures:
+        if not health_ok(Service("backend_readiness", "backend :8200", 8200, "/health")):
+            failures.append("backend :8200 未就绪")
+        else:
+            mcp_ok = ensure_mcps()
+            mcp_prepared = True
+            failures.extend([] if mcp_ok else ["enabled MCP"])
 
     print("\n" + "=" * 58)
-    for service, _pid in launched:
-        print(f"  {service.name:<18} {service.health_url}")
+    for service in services:
+        if health_ok(service):
+            print(f"  {service.name:<18} {service.health_url}")
+    if not args.mcp or not full_stack:
+        print("  enabled MCP           未完整编排(--no-mcp 或 --only)")
+    if full_stack and not failures and args.mcp and mcp_ok:
+        print("  enabled MCP           已按注册表核对;分类见上方日志")
     print("=" * 58)
+
+    if failures:
+        print("❌ 完整启动未就绪,失败项: " + "; ".join(failures), flush=True)
+        return 1
+    if full_stack and args.mcp and mcp_ok:
+        print("✅ 前端/后端/MCP/LangGraph/worker 启动链已核对;业务工具调用另行验收", flush=True)
+    else:
+        print("⚠️ 这是部分启动,不代表完整项目就绪(--only/--no-mcp)", flush=True)
 
     if args.foreground and launched:
         return follow(services)
 
-    return 1 if failures else 0
+    return 0
 
 
 def follow(services: list[Service]) -> int:
@@ -590,52 +802,168 @@ def follow(services: list[Service]) -> int:
 
     thread = threading.Thread(target=_tail, daemon=True)
     thread.start()
+    stop_reason = "interrupt"
     print("\n📺 前台模式:日志跟随中,Ctrl+C 停止全部服务\n")
     try:
         while True:
+            for service in services:
+                try:
+                    pid = read_pid(service)
+                except (OSError, RuntimeError) as exc:
+                    print(f"❌ 前台进程身份无法核验: {exc}", flush=True)
+                    stop_reason = "identity"
+                    break
+                if pid:
+                    matched = pid_matches_service(service, pid)
+                    if matched is not True:
+                        print(f"❌ 前台记录 PID {pid} 不属于 {service.key}，停止跟随后人工核对", flush=True)
+                        stop_reason = "identity"
+                        break
+                    if pid_alive(pid):
+                        continue
+                if not health_ok(service):
+                    print(f"❌ {service.name} 已退出或不再健康，结束前台跟随", flush=True)
+                    stop_reason = "child_exit"
+                    break
+            if stop_reason != "interrupt":
+                break
             time.sleep(1)
     except KeyboardInterrupt:
         print("\n🛑 收到中断,正在停止…")
+    finally:
         stop_flag.set()
-        cmd_stop(argparse.Namespace(only=None, web_mode="dev"))
-        return 0
+        stop_rc = cmd_stop(argparse.Namespace(
+            action="stop", only=None, web_mode="start", mcp=False,
+        ))
+    return stop_rc if stop_reason == "interrupt" else (stop_rc or 1)
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    services = build_services(args.web_mode)
-    if getattr(args, "only", None):
-        wanted = {x.strip() for x in args.only.split(",") if x.strip()}
-        services = [s for s in services if s.key in wanted or str(s.port) in wanted]
+    try:
+        services, _ = selected_services(args, include_dependencies=False)
+    except SystemExit as exc:
+        print(f"❌ {exc}")
+        return 2
 
+    failures = 0
     for service in services:
-        pid = read_pid(service)
+        try:
+            pid = read_pid(service)
+        except (OSError, RuntimeError) as exc:
+            print(f"❌ {service.name} 进程身份无法核验: {exc}")
+            failures += 1
+            continue
         if not pid:
             clear_pid(service)
             print(f"· {service.name} 未在运行(无记录进程)")
             continue
         ok = terminate(service, pid)
-        clear_pid(service)
-        print(f"{'✅' if ok else '⚠️'} {service.name} 已停止 (PID {pid})")
-    return 0
+        if ok:
+            clear_pid(service)
+            print(f"✅ {service.name} 已停止 (PID {pid})")
+        else:
+            failures += 1
+            print(f"❌ {service.name} 未停止;保留 PID 记录供人工核对")
+    return 1 if failures else 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     services = build_services(args.web_mode)
+    if args.only:
+        wanted = {x.strip() for x in args.only.split(",") if x.strip()}
+        services = [s for s in services if s.key in wanted or str(s.port) in wanted]
+        if not services:
+            print(f"❌ 未知服务: {args.only}")
+            return 2
     print(f"{'服务':<18}{'端口':<8}{'进程':<10}{'健康':<8}日志")
     unhealthy = 0
     for service in services:
-        pid = read_pid(service)
-        alive = "运行中" if pid else ("占用中" if port_in_use(service.port) else "停止")
+        try:
+            pid = read_pid(service)
+            alive = "运行中" if pid else ("占用中" if port_in_use(service.port) else "停止")
+        except (OSError, RuntimeError) as exc:
+            alive, unhealthy = "待核验", unhealthy + 1
+            print(f"  ❌ {service.name} 进程身份核验失败: {exc}")
         healthy = "✅" if health_ok(service) else "❌"
         if healthy == "❌":
             unhealthy += 1
         print(f"{service.name:<18}{service.port:<8}{alive:<10}{healthy:<8}{service.log_file.name}")
+    if args.mcp and not args.only:
+        try:
+            payload = mcp_api("/api/v2/mcp-servers", timeout=15)
+            items = payload.get("items", payload) if isinstance(payload, dict) else payload
+            if not isinstance(items, list):
+                raise ValueError("MCP 注册表响应缺少 items 数组")
+            print("--- enabled MCP (只读核对; 连接测试请在 MCP 服务页执行) ---")
+            for entry in items:
+                if not isinstance(entry, dict):
+                    unhealthy += 1
+                    print("  ❌ MCP 注册表包含非对象记录")
+                    continue
+                if not entry.get("enabled"):
+                    continue
+                process_alive = entry.get("process_alive")
+                if process_alive is not None:
+                    current = "进程就绪" if process_alive else "进程未就绪"
+                    detail = "本机进程/端口"
+                else:
+                    current = "进程不托管"
+                    detail = "客户端托管/外部服务"
+                historical = (
+                    "上次工具连接已验证" if entry.get("last_test_ok") is True
+                    else "当前工具连接未确认"
+                )
+                print(f"  {entry.get('slug', '?')}: {current};{historical} ({detail})")
+                if (
+                    process_alive is False
+                    or process_alive not in (True, False, None)
+                    or not _mcp_client_config(entry)
+                    or entry.get("last_test_ok") is not True
+                ):
+                    unhealthy += 1
+            print("  · 工具状态来自上次连接测试,不是本次实时探测;上次成功也不代表本次仍连通")
+        except Exception as exc:
+            unhealthy += 1
+            print(f"  ❌ MCP 注册表不可读: {exc}")
+    elif args.mcp:
+        print("· --only 只呈现指定 HTTP 服务,不代表完整 MCP 状态")
+    else:
+        print("· 已显式跳过 MCP 状态(--no-mcp);完整端到端就绪未确认")
     return 1 if unhealthy else 0
 
 
 def cmd_restart(args: argparse.Namespace) -> int:
-    cmd_stop(argparse.Namespace(only=getattr(args, "only", None), web_mode=args.web_mode))
+    try:
+        services, explicit_keys = selected_services(args)
+    except SystemExit as exc:
+        print(f"❌ {exc}")
+        return 2
+    if os.environ.get("TESTLAB_SUPERVISED_WORKER"):
+        return cmd_start(args)
+    print("▶ 重启前置检查:先构建、再核对目标服务需要的 MCP,失败时保留现有服务", flush=True)
+    os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
+
+    if args.web_mode == "start" and "web_3782" in explicit_keys:
+        try:
+            _build_web_runtime()
+        except (OSError, ValueError, RuntimeError, SystemExit) as exc:
+            print(f"❌ 重启前置构建失败,未停止现有服务: {exc}", flush=True)
+            return 1
+    backend = Service("backend_readiness", "backend :8200", 8200, "/health")
+    mcp_preflight_done = False
+    if args.mcp and any(key.startswith("langgraph_") for key in explicit_keys) and health_ok(backend):
+        if not ensure_mcps():
+            print("❌ 重启前置 MCP 检查失败,未停止现有服务", flush=True)
+            return 1
+        mcp_preflight_done = True
+    stop_rc = cmd_stop(argparse.Namespace(
+        action="stop", only=args.only, web_mode=args.web_mode, mcp=False,
+    ))
+    if stop_rc != 0:
+        print("❌ 未能完整停止旧进程,拒绝启动重复服务;请先核对 PID 和端口", flush=True)
+        return stop_rc
     time.sleep(2)
+    setattr(args, "_restart_mcp_preflight_done", mcp_preflight_done)
     return cmd_start(args)
 
 
@@ -726,9 +1054,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--foreground", action="store_true", help="start 后前台跟随日志,Ctrl+C 停止全部")
     parser.add_argument(
         "--web-mode",
-        default="dev",
+        default="start",
         choices=["dev", "start"],
-        help="前端模式: dev=node dev.mjs(默认); start=复制已构建的 standalone 到独立目录并直接启动",
+        help="前端模式: start=默认,按需构建并发布 standalone; dev=仅调试用 Next 开发服务器",
+    )
+    parser.add_argument(
+        "--mcp", action=argparse.BooleanOptionalAction, default=True,
+        help="默认按 8200 注册表启动/核对 enabled MCP;--no-mcp 显式降级",
     )
     # dsh 附加参数透传 — 这些 flag 只在 action=dsh 时生效, 不会污染 stack 主命令
     parser.add_argument("--json", action="store_true", help="[dsh] 输出 newline-delimited JSON events")

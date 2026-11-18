@@ -761,6 +761,38 @@ def test_source_frontend_dev_mode_is_explicit_and_skips_production_build(
     assert runtime.command == ["/bin/npm", "run", "dev", "--", "--port", "3782"]
 
 
+def test_testlab_public_frontend_settings_read_only_repo_config(tmp_path, monkeypatch):
+    home = tmp_path / "repo"
+    settings = home / "data" / "user" / "settings"
+    settings.mkdir(parents=True)
+    (settings / "system.json").write_text(json.dumps({
+        "next_public_api_base": "http://127.0.0.1:8200",
+        "next_public_api_base_external": "http://app.example.test",
+        "secret_must_not_be_exported": "not-a-public-setting",
+    }), encoding="utf-8")
+    (settings / "auth.json").write_text('{"enabled":true}', encoding="utf-8")
+    assert launcher._source_frontend_settings(home, process_env={}) == (
+        "http://app.example.test", True
+    )
+
+    original = (settings / "system.json").read_bytes()
+    assert launcher._source_frontend_settings(home, process_env={
+        "NEXT_PUBLIC_API_BASE_EXTERNAL": "http://override.example.test",
+        "NEXT_PUBLIC_AUTH_ENABLED": "false",
+    }) == ("http://override.example.test", False)
+    assert (settings / "system.json").read_bytes() == original
+
+    (settings / "auth.json").unlink()
+    assert launcher._source_auth_enabled(home, process_env={}) is False
+    legacy = home / "data" / "settings"
+    legacy.mkdir()
+    (legacy / "auth.json").write_text('{"enabled":true}', encoding="utf-8")
+    assert launcher._source_auth_enabled(home, process_env={}) is True
+    (legacy / "auth.json").write_text("---not-json", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="认证设置无法读取"):
+        launcher._source_auth_enabled(home, process_env={})
+
+
 def test_source_production_build_is_reused_until_an_input_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

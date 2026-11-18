@@ -962,11 +962,13 @@ def _ensure_web_dependencies(source: Path, npm: str) -> None:
         )
 
 
-def _source_production_env(*, api_base: str, auth_enabled: bool) -> dict[str, str]:
+def _source_production_env(
+    *, api_base: str, auth_enabled: bool, dist_dir: str | None = None
+) -> dict[str, str]:
     """Environment shared by the source production build and server."""
 
     env = os.environ.copy()
-    env["DEEPTUTOR_NEXT_DIST_DIR"] = SOURCE_PRODUCTION_DIST_DIR
+    env["DEEPTUTOR_NEXT_DIST_DIR"] = dist_dir or SOURCE_PRODUCTION_DIST_DIR
     env["NEXT_PUBLIC_API_BASE"] = api_base
     env["NEXT_PUBLIC_AUTH_ENABLED"] = "true" if auth_enabled else "false"
     return env
@@ -1020,6 +1022,7 @@ def _ensure_source_production_build(
     *,
     api_base: str,
     auth_enabled: bool,
+    dist_dir: str | None = None,
 ) -> None:
     """Build source installs once, then reuse them until an input changes.
 
@@ -1030,8 +1033,10 @@ def _ensure_source_production_build(
     the other's output.
     """
 
-    env = _source_production_env(api_base=api_base, auth_enabled=auth_enabled)
-    dist = source / SOURCE_PRODUCTION_DIST_DIR
+    env = _source_production_env(
+        api_base=api_base, auth_enabled=auth_enabled, dist_dir=dist_dir
+    )
+    dist = source / env["DEEPTUTOR_NEXT_DIST_DIR"]
     marker = dist / SOURCE_BUILD_MARKER
     payload = {"fingerprint": _source_build_fingerprint(source, env)}
     if (dist / "BUILD_ID").is_file() and (dist / "standalone" / "server.js").is_file():
@@ -1073,6 +1078,95 @@ def _prepare_source_standalone(source: Path) -> Path:
         return prepare_standalone_runtime(source, dist_dir=SOURCE_PRODUCTION_DIST_DIR)
     except (OSError, ValueError) as exc:
         raise SystemExit(f"Unable to prepare the source standalone server: {exc}") from exc
+
+
+def _source_frontend_settings(
+    home: Path, *, process_env: dict[str, str] | None = None
+) -> tuple[str, bool]:
+    """Read only public build settings; never rewrite a user's configuration.
+
+    TestLab has a fixed backend port, unlike the general-purpose launcher. Its
+    API address still follows the same explicit external/internal/fallback
+    precedence. Process environment values remain deployment overrides. The
+    small JSON reader is deliberately strict: silently replacing a malformed
+    auth file with ``auth disabled`` would build a frontend users cannot log in
+    to, and a settings migration must never turn that into a false success.
+    """
+    env = os.environ if process_env is None else process_env
+
+    def load_json(candidate: Path) -> dict[str, object]:
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            raise RuntimeError(f"前端公开设置无法读取: {candidate}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"前端公开设置无法读取: {candidate}: 顶层必须是 JSON 对象")
+        return payload
+
+    def first_existing(name: str) -> dict[str, object]:
+        candidates = [
+            home / "data" / "user" / "settings" / f"{name}.json",
+            home / "data" / "settings" / f"{name}.json",
+        ]
+        for candidate in candidates:
+            if candidate.is_file():
+                return load_json(candidate)
+        return {}
+
+    def text(value: object) -> str:
+        return value.strip() if isinstance(value, str) else ""
+
+    system = first_existing("system")
+    api_base = (
+        env.get("NEXT_PUBLIC_API_BASE_EXTERNAL", "").strip()
+        or env.get("NEXT_PUBLIC_API_BASE", "").strip()
+        or text(system.get("next_public_api_base_external"))
+        or text(system.get("public_api_base"))
+        or text(system.get("next_public_api_base"))
+        or "http://127.0.0.1:8200"
+    )
+    return api_base, _source_auth_enabled(home, process_env=env)
+
+
+def _source_auth_enabled(
+    home: Path, *, process_env: dict[str, str] | None = None
+) -> bool:
+    """Read the effective auth switch without creating or migrating settings."""
+    env = os.environ if process_env is None else process_env
+    for key in ("AUTH_ENABLED", "NEXT_PUBLIC_AUTH_ENABLED"):
+        raw = env.get(key, "").strip().lower()
+        if raw in {"1", "true", "yes", "on"}:
+            return True
+        if raw in {"0", "false", "no", "off"}:
+            return False
+        if raw:
+            raise RuntimeError(f"认证开关环境变量 {key} 不是有效布尔值")
+    candidates = [
+        home / "data" / "user" / "settings" / "auth.json",
+        home / "data" / "settings" / "auth.json",
+    ]
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise TypeError("顶层必须是 JSON 对象")
+            enabled = payload.get("enabled", False)
+            if isinstance(enabled, bool):
+                return enabled
+            if isinstance(enabled, str) and enabled.strip().lower() in {
+                "1", "true", "yes", "on"
+            }:
+                return True
+            if isinstance(enabled, str) and enabled.strip().lower() in {
+                "0", "false", "no", "off"
+            }:
+                return False
+            raise TypeError("enabled 不是有效布尔值")
+        except (OSError, ValueError, TypeError) as exc:
+            raise RuntimeError(f"认证设置无法读取: {candidate}: {exc}") from exc
+    return False
 
 
 def _resolve_frontend(
