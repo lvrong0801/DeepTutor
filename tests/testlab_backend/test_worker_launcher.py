@@ -17,6 +17,7 @@ from scripts import testlab_stack as stack
 def isolate_stack_paths(monkeypatch, tmp_path):
     monkeypatch.delenv("TESTLAB_SUPERVISED_WORKER", raising=False)
     monkeypatch.delenv("TESTLAB_SUPERVISED_MODE", raising=False)
+    monkeypatch.setattr(stack, "ensure_testlab_dependencies", lambda _services: None)
     monkeypatch.setattr(stack, "RUN_DIR", tmp_path / "logs" / "pids")
     monkeypatch.setattr(stack, "LOG_DIR", tmp_path / "logs")
 
@@ -197,6 +198,63 @@ def test_full_start_orders_backend_mcp_then_agents_and_web(monkeypatch):
         ("spawn", 8200), ("build_web", 3782), ("spawn", 3782),
         ("mcp", True), ("spawn", 2026), ("spawn", 2027), ("spawn", 2028),
     ]
+
+
+def test_rag_uses_native_tool_never_legacy_fastmcp(monkeypatch):
+    calls = []
+    payload = {"items": [{
+        "id": "rag", "slug": "rag", "enabled": True,
+        "capability": "platform_kb", "process_alive": None,
+        "transport": "streamable_http", "url": "http://127.0.0.1:8008/mcp",
+        "command": "{python}", "args": ["retired-fastmcp.py"],
+    }, {
+        "id": "real", "slug": "real", "enabled": True,
+        "transport": "streamable_http", "url": "http://127.0.0.1:8011/mcp",
+        "process_alive": True,
+    }]}
+
+    def api(path, method="GET", timeout=30):
+        calls.append((path, method))
+        return payload if method == "GET" else (
+            {"ok": True, "tools_count": 1, "capability": "platform_kb"}
+            if path.endswith("rag/test")
+            else {"ok": True, "tools_count": 4}
+        )
+
+    monkeypatch.setattr(stack, "mcp_api", api)
+    assert stack.ensure_mcps() is True
+    assert calls == [
+        ("/api/v2/mcp-servers", "GET"),
+        ("/api/v2/mcp-servers/rag/test", "POST"),
+        ("/api/v2/mcp-servers/real/test", "POST"),
+    ]
+
+
+def test_missing_rag_capability_fails_closed_not_respawned(monkeypatch):
+    payload = {"items": [{
+        "id": "rag", "slug": "rag", "enabled": True, "process_alive": False,
+        "transport": "streamable_http", "command": "obsolete",
+    }]}
+    monkeypatch.setattr(stack, "mcp_api", lambda *_args, **_kwargs: payload)
+    assert stack.ensure_mcps() is False
+
+
+def test_postgres_failure_precedes_any_service_or_mcp(monkeypatch):
+    monkeypatch.setattr(stack, "ensure_testlab_dependencies", lambda _services: (_ for _ in ()).throw(
+        stack.PostgresDependencyError("database unavailable")
+    ))
+    monkeypatch.setattr(stack, "health_ok", lambda _service: pytest.fail("must not trust backend health without PG"))
+    monkeypatch.setattr(stack, "spawn", lambda _service: pytest.fail("must not spawn before PG"))
+    monkeypatch.setattr(stack, "ensure_mcps", lambda: pytest.fail("must not orchestrate MCP before PG"))
+    assert stack.cmd_start(start_args()) == 1
+
+
+def test_restart_preflights_postgres_before_stopping_services(monkeypatch):
+    monkeypatch.setattr(stack, "ensure_testlab_dependencies", lambda _services: (_ for _ in ()).throw(
+        stack.PostgresDependencyError("database unavailable")
+    ))
+    monkeypatch.setattr(stack, "cmd_stop", lambda _args: pytest.fail("must preserve live services"))
+    assert stack.cmd_restart(start_args(action="restart")) == 1
 
 
 def test_mcp_failure_is_nonzero_and_does_not_start_agents(monkeypatch):

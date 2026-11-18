@@ -24,11 +24,14 @@ DeepSeek Harness headless 入口(B 档 A/B 试验):
   → 网关/key 由 .credentials.yaml 与 .env 提供(KIMI_K3_API_KEY)。
 
 默认启动链:
-  backend :8200 健康 -> 前端依赖/构建/standalone -> enabled MCP
-  -> LangGraph :2026 -> queue workers。web_mode=start 时,若需要启动新前端,自动安装缺失的
+  原 PostgreSQL 容器(postgres:16 + postgres_data) -> backend :8200 健康
+  -> 前端依赖/构建/standalone -> enabled MCP -> LangGraph :2026 -> queue workers。
+  web_mode=start 时,若需要启动新前端,自动安装缺失的
   web 依赖,按源码与公开环境 fingerprint 复用或构建生产产物,再发布到
   web/.next-web。健康前端直接复用,不替换其运行目录。
 
+  rag 是平台内置 rag_kb_query 能力,不启动旧的 8008 FastMCP,只登记其原生工具;
+  真实检索属于 agent 执行域,不是 MCP transport 握手。
   process_alive 仅代表 MCP 进程/端口状态,不代表工具调用已验收。stdio、
   没有 command 的远程服务不需要 launcher 拉起;所有 enabled 项都要通过
   客户端连接并读取工具列表。该握手不等于业务工具调用已验收。
@@ -70,6 +73,19 @@ from deeptutor.runtime.home import DEEPTUTOR_HOME_ENV
 os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
 
 from deeptutor.runtime.frontend_settings import source_frontend_settings
+from deeptutor.runtime.postgres_dependency import (
+    PostgresDependencyError,
+    ensure_postgres,
+)
+
+
+def ensure_testlab_dependencies(services: list[Service]) -> None:
+    """Restore the shared PG before either backend or LangGraph needs it."""
+    if not any(service.key in {"backend_8200", "langgraph_2026"} for service in services):
+        return
+    print("▶ PostgreSQL (原 postgres 容器,保留 postgres_data)", flush=True)
+    target, message = ensure_postgres()
+    print(f"  ✅ {target}: {message}", flush=True)
 
 
 def _ensure_web_dependencies(source: Path, npm: str) -> None:
@@ -569,6 +585,25 @@ def _mcp_tool_connection_ok(entry: dict) -> bool:
     return True
 
 
+def _platform_kb_ready(entry: dict) -> bool:
+    """RAG is a native platform capability, not a legacy FastMCP process."""
+    if entry.get("slug") != "rag" or entry.get("capability") != "platform_kb":
+        return False
+    try:
+        result = mcp_api(f"/api/v2/mcp-servers/{entry['id']}/test", "POST", 30)
+    except Exception as exc:
+        print(f"  ❌ rag: 内置知识库工具注册检查失败: {exc}", flush=True)
+        return False
+    if not isinstance(result, dict) or result.get("ok") is not True \
+            or result.get("capability") != "platform_kb" \
+            or result.get("tools_count") != 1:
+        error = result.get("error") if isinstance(result, dict) else result
+        print(f"  ❌ rag: 内置知识库工具 rag_kb_query 未正确注册: {error}", flush=True)
+        return False
+    print("  ✅ rag: 平台内置知识库工具 rag_kb_query 已注册(不再启动旧 8008 MCP)", flush=True)
+    return True
+
+
 def ensure_mcps() -> bool:
     try:
         payload = mcp_api("/api/v2/mcp-servers", timeout=15)
@@ -588,6 +623,13 @@ def ensure_mcps() -> bool:
         if not entry.get("enabled"):
             continue
         slug = str(entry.get("slug") or entry.get("id") or "?")
+        if entry.get("slug") == "rag":
+            # Agents obtain this exact native tool through PLATFORM_KB_TOOLS.
+            # Its legacy DB command points at the retired FastMCP proxy; treating
+            # it as an enabled remote MCP would reintroduce an obsolete dependency
+            # even though mcp_launcher.manageable() intentionally rejects it.
+            all_ok = _platform_kb_ready(entry) and all_ok
+            continue
         if not _mcp_client_config(entry):
             print(f"  ❌ {slug}: transport/command/url 配置不完整", flush=True)
             all_ok = False
@@ -692,6 +734,11 @@ def cmd_start(args: argparse.Namespace) -> int:
         print(f"▶ 前台托管 {service.name}；不启动重复进程，不代表 Windows 服务已注册", flush=True)
         return start_queue_worker(service)
     full_stack = not args.only
+    try:
+        ensure_testlab_dependencies(services)
+    except PostgresDependencyError as exc:
+        print(f"❌ PostgreSQL 前置依赖未就绪: {exc}", flush=True)
+        return 1
     failures: list[str] = []
     launched: list[tuple[Service, int]] = []
     mcp_prepared = getattr(args, "_restart_mcp_preflight_done", False)
@@ -939,6 +986,9 @@ def cmd_status(args: argparse.Namespace) -> int:
                     continue
                 if not entry.get("enabled"):
                     continue
+                if entry.get("capability") == "platform_kb":
+                    print("  rag: 平台内置 rag_kb_query;不依赖旧 8008 进程,无需 MCP 握手")
+                    continue
                 process_alive = entry.get("process_alive")
                 if process_alive is not None:
                     current = "进程就绪" if process_alive else "进程未就绪"
@@ -954,7 +1004,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                 if (
                     process_alive is False
                     or process_alive not in (True, False, None)
-                    or not _mcp_client_config(entry)
+                    or (entry.get("capability") != "platform_kb" and not _mcp_client_config(entry))
                     or entry.get("last_test_ok") is not True
                 ):
                     unhealthy += 1
@@ -979,6 +1029,11 @@ def cmd_restart(args: argparse.Namespace) -> int:
         return cmd_start(args)
     print("▶ 重启前置检查:先构建、再核对目标服务需要的 MCP,失败时保留现有服务", flush=True)
     os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
+    try:
+        ensure_testlab_dependencies(services)
+    except PostgresDependencyError as exc:
+        print(f"❌ PostgreSQL 前置依赖未就绪,未停止现有服务: {exc}", flush=True)
+        return 1
 
     if args.web_mode == "start" and "web_3782" in explicit_keys:
         try:

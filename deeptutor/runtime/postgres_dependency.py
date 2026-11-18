@@ -182,11 +182,7 @@ def ensure_postgres(
         detail = str(exc)
         if "No such object" in detail:
             raise  # Existing provider has been deleted; never recreate an empty DB.
-        engine_unavailable = (
-            "error during connect" in detail.lower()
-            or "failed to connect to the docker api" in detail.lower()
-        )
-        if not engine_unavailable:
+        if "error during connect" not in detail.lower():
             raise
         # This is the original deployment's explicit engine, not a new database
         # provisioned by this CLI. Start Docker Desktop and retry the same ID.
