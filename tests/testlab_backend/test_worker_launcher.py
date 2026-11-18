@@ -4,7 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import subprocess
+import sys
+
 import pytest
+from deeptutor.runtime import launcher as _deeptutor_launcher
 
 from scripts import testlab_stack as stack
 
@@ -17,7 +21,37 @@ def isolate_stack_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(stack, "LOG_DIR", tmp_path / "logs")
 
 
-def make_web_build(tmp_path, dist_dir=".next-build"):
+def test_entry_import_and_status_do_not_require_rich(tmp_path):
+    script = stack.__file__
+    code = """
+import builtins, importlib.util, json
+original_import = builtins.__import__
+def reject_rich(name, *args, **kwargs):
+    if name == 'rich' or name.startswith('rich.'):
+        raise ModuleNotFoundError("No module named 'rich'")
+    return original_import(name, *args, **kwargs)
+builtins.__import__ = reject_rich
+spec = importlib.util.spec_from_file_location('isolated_testlab_stack', %r)
+module = importlib.util.module_from_spec(spec)
+import sys
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+module.build_services = lambda _mode: []
+module.mcp_api = lambda *_args, **_kwargs: {'items': []}
+assert module.main(['status']) == 0
+print('IMPORT_AND_STATUS_OK')
+""" % script
+    import os
+
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=30,
+        env=dict(os.environ, PYTHONPATH=str(stack.REPO_ROOT)),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "IMPORT_AND_STATUS_OK" in result.stdout
+
+
+def make_web_build(tmp_path, dist_dir=".next-build"): 
     root = tmp_path / "web" / dist_dir
     server = root / "standalone" / "server.js"
     server.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +79,7 @@ def test_frontend_command_is_read_only_and_start_copies_before_spawn(monkeypatch
     (tmp_path / "web" / "next-env.d.ts").write_text("// original", encoding="utf-8")
     monkeypatch.setattr(stack, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(stack.shutil, "which", lambda name: str(tmp_path / name))
-    monkeypatch.setattr(stack.app_launcher, "_source_frontend_settings", lambda _home: ("http://127.0.0.1:8200", False))
+    monkeypatch.setattr(_deeptutor_launcher, "_source_frontend_settings", lambda _home: ("http://127.0.0.1:8200", False))
     server = make_web_build(tmp_path)
     runtime_server = tmp_path / "web" / ".next-web" / "server.js"
 
@@ -175,13 +209,13 @@ def test_prepare_web_builds_missing_artifact_and_reuses_cached_build(monkeypatch
             make_web_build(tmp_path)
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(stack.app_launcher.subprocess, "run", build)
+    monkeypatch.setattr(_deeptutor_launcher.subprocess, "run", build)
     for _ in range(2):
         stack._prepare_web_runtime()
     assert calls == [["npm", "run", "build"]]
     assert (source / ".next-web" / "server.js").is_file()
     payload = json.loads(
-        (source / ".next-build" / stack.app_launcher.SOURCE_BUILD_MARKER).read_text()
+        (source / ".next-build" / _deeptutor_launcher.SOURCE_BUILD_MARKER).read_text()
     )
     assert len(payload["fingerprint"]) == 64
 
@@ -194,9 +228,9 @@ def test_build_failure_keeps_previous_runtime(monkeypatch, tmp_path):
     sentinel.write_text("last accepted build", encoding="utf-8")
     monkeypatch.setattr(stack, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(stack.shutil, "which", lambda name: name)
-    monkeypatch.setattr(stack.app_launcher, "_ensure_web_dependencies", lambda *_args: None)
+    monkeypatch.setattr(_deeptutor_launcher, "_ensure_web_dependencies", lambda *_args: None)
     monkeypatch.setattr(
-        stack.app_launcher, "_ensure_source_production_build",
+        _deeptutor_launcher, "_ensure_source_production_build",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(SystemExit("npm build failed")),
     )
     with pytest.raises(SystemExit, match="npm build failed"):

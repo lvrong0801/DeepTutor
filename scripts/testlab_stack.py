@@ -69,7 +69,16 @@ if str(REPO_ROOT) not in sys.path:
 from deeptutor.runtime.home import DEEPTUTOR_HOME_ENV
 os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
 
-from deeptutor.runtime import launcher as app_launcher
+import importlib
+def _production_launcher():
+    """Load build helpers only when a production build is actually required.
+
+    Status and healthy-service inspection must remain usable with the user's
+    system interpreter, even when optional Web dependencies are not installed.
+    """
+    return importlib.import_module("deeptutor.runtime.launcher")
+
+
 from deeptutor.runtime.standalone_runtime import (
     DEFAULT_PRODUCTION_DIST_DIR,
     DEFAULT_STANDALONE_RUNTIME_DIRNAME,
@@ -149,6 +158,7 @@ def _build_web_runtime() -> tuple[Path, str]:
     if not npm or not node:
         raise RuntimeError("生产前端需要 Node.js 20+ 与 npm 在 PATH 中")
     print("  ▶ 检查前端依赖与生产构建 fingerprint", flush=True)
+    app_launcher = _production_launcher()
     app_launcher._ensure_web_dependencies(source, npm)
     api_base, auth_enabled = app_launcher._source_frontend_settings(REPO_ROOT)
     app_launcher._ensure_source_production_build(
