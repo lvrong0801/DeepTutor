@@ -69,14 +69,42 @@ if str(REPO_ROOT) not in sys.path:
 from deeptutor.runtime.home import DEEPTUTOR_HOME_ENV
 os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
 
-import importlib
-def _production_launcher():
-    """Load build helpers only when a production build is actually required.
+from deeptutor.runtime.frontend_settings import source_frontend_settings
 
-    Status and healthy-service inspection must remain usable with the user's
-    system interpreter, even when optional Web dependencies are not installed.
-    """
-    return importlib.import_module("deeptutor.runtime.launcher")
+
+def _ensure_web_dependencies(source: Path, npm: str) -> None:
+    """Install only missing Node dependencies, regardless of caller Python."""
+    if (source / "node_modules").exists():
+        return
+    if not (source / "package.json").is_file():
+        raise RuntimeError(f"前端源码不完整，缺少 {source / 'package.json'}")
+    action = "ci" if (source / "package-lock.json").is_file() else "install"
+    print(f"  ▶ web/node_modules 不存在，执行 npm {action}", flush=True)
+    result = subprocess.run([npm, action], cwd=source, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"npm {action} 失败，退出码 {result.returncode}")
+
+
+def _run_web_build(
+    source: Path,
+    npm: str,
+    *,
+    api_base: str,
+    auth_enabled: bool,
+    dist_dir: str,
+) -> None:
+    """Load full application dependencies only in the project interpreter."""
+    command = source_python_command(
+        REPO_ROOT, ["-m", "deeptutor.runtime.production_build"]
+    )
+    command += [
+        str(source), npm, api_base, "true" if auth_enabled else "false", dist_dir,
+    ]
+    env = dict(os.environ, PYTHONUTF8="1")
+    configure_source_runtime(env, REPO_ROOT)
+    result = subprocess.run(command, cwd=REPO_ROOT, env=env, check=False)
+    if result.returncode != 0:
+        raise RuntimeError(f"生产前端构建失败，退出码 {result.returncode}")
 
 
 from deeptutor.runtime.standalone_runtime import (
@@ -158,10 +186,9 @@ def _build_web_runtime() -> tuple[Path, str]:
     if not npm or not node:
         raise RuntimeError("生产前端需要 Node.js 20+ 与 npm 在 PATH 中")
     print("  ▶ 检查前端依赖与生产构建 fingerprint", flush=True)
-    app_launcher = _production_launcher()
-    app_launcher._ensure_web_dependencies(source, npm)
-    api_base, auth_enabled = app_launcher._source_frontend_settings(REPO_ROOT)
-    app_launcher._ensure_source_production_build(
+    _ensure_web_dependencies(source, npm)
+    api_base, auth_enabled = source_frontend_settings(REPO_ROOT)
+    _run_web_build(
         source, npm, api_base=api_base, auth_enabled=auth_enabled, dist_dir=dist_dir,
     )
     return source, dist_dir

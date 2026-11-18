@@ -4,11 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import os
 import subprocess
 import sys
 
 import pytest
-from deeptutor.runtime import launcher as _deeptutor_launcher
 
 from scripts import testlab_stack as stack
 
@@ -41,7 +41,6 @@ module.mcp_api = lambda *_args, **_kwargs: {'items': []}
 assert module.main(['status']) == 0
 print('IMPORT_AND_STATUS_OK')
 """ % script
-    import os
 
     result = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, timeout=30,
@@ -63,9 +62,41 @@ def make_web_build(tmp_path, dist_dir=".next-build"):
     return server
 
 
+def fake_npm(tmp_path):
+    """An isolated npm that lets the real project builder create its marker."""
+    script = tmp_path / "fake_npm.py"
+    calls = tmp_path / "npm-calls.log"
+    script.write_text(
+        "from pathlib import Path\n"
+        "import os, sys\n"
+        f"with Path({str(calls)!r}).open('a', encoding='utf-8') as stream:\n"
+        "    stream.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "dist = Path.cwd() / os.environ['DEEPTUTOR_NEXT_DIST_DIR']\n"
+        "(dist / 'standalone' / dist.name / 'static').mkdir(parents=True, exist_ok=True)\n"
+        "(dist / 'standalone' / 'server.js').write_text('// isolated', encoding='utf-8')\n"
+        "(dist / 'standalone' / dist.name / 'static' / 'client.js').write_text('// asset')\n"
+        "(dist / 'BUILD_ID').write_text('isolated-build', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        npm = tmp_path / "fake-npm.cmd"
+        npm.write_text(
+            f'@"{sys.executable}" "{script}" %*\r\n@exit /b %errorlevel%\r\n',
+            encoding="ascii",
+        )
+    else:
+        npm = tmp_path / "fake-npm"
+        npm.write_text(f'#!{sys.executable}\nexec(open({str(script)!r}).read())\n')
+        npm.chmod(0o755)
+    return str(npm), calls
+
+
 def start_args(**overrides):
     values = dict(
-        web_mode="start", only=None, action="start", foreground=False,
+        web_mode="start",
+        only=None,
+        action="start",
+        foreground=False,
         mcp=True,
     )
     values.update(overrides)
@@ -79,7 +110,9 @@ def test_frontend_command_is_read_only_and_start_copies_before_spawn(monkeypatch
     (tmp_path / "web" / "next-env.d.ts").write_text("// original", encoding="utf-8")
     monkeypatch.setattr(stack, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(stack.shutil, "which", lambda name: str(tmp_path / name))
-    monkeypatch.setattr(_deeptutor_launcher, "_source_frontend_settings", lambda _home: ("http://127.0.0.1:8200", False))
+    monkeypatch.setattr(
+        stack, "source_frontend_settings", lambda _home: ("http://127.0.0.1:8200", False)
+    )
     server = make_web_build(tmp_path)
     runtime_server = tmp_path / "web" / ".next-web" / "server.js"
 
@@ -98,22 +131,21 @@ def test_frontend_command_is_read_only_and_start_copies_before_spawn(monkeypatch
     monkeypatch.setattr(stack, "wait_healthy", lambda service, *_args: healthy_ports.add(service.port) or True)
     source = tmp_path / "web"
     (source / "node_modules").mkdir(parents=True)
-    from deeptutor.runtime import launcher
-
     monkeypatch.setattr(stack, "ensure_mcps", lambda **_kwargs: True)
-    monkeypatch.setattr(launcher, "_ensure_web_dependencies", lambda *_args: None)
-    monkeypatch.setattr(launcher, "_ensure_source_production_build", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(stack, "_ensure_web_dependencies", lambda *_args: None)
+    monkeypatch.setattr(stack, "_run_web_build", lambda *_args, **_kwargs: None)
     assert stack.cmd_start(start_args()) == 0
     assert runtime_server.is_file()
     assert (runtime_server.parent / ".next-build" / "static" / "client.js").is_file()
     healthy_ports.clear()
     monkeypatch.setenv("DEEPTUTOR_NEXT_DIST_DIR", ".next-android-build")
-    with patch.object(launcher, "_ensure_source_production_build") as ensure_build:
+    with patch.object(stack, "_run_web_build") as ensure_build:
         ensure_build.side_effect = lambda path, npm, **kwargs: make_web_build(
             path.parent, kwargs["dist_dir"]
         )
         assert Path(stack._web_command("start")[-1]) == runtime_server
         assert stack.cmd_start(start_args()) == 0
+    assert ensure_build.call_args.kwargs["dist_dir"] == ".next-android-build"
     assert (runtime_server.parent / ".next-android-build" / "static" / "client.js").is_file()
 
 
@@ -199,23 +231,28 @@ def test_prepare_web_builds_missing_artifact_and_reuses_cached_build(monkeypatch
     monkeypatch.setattr(stack, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(stack.shutil, "which", lambda name: name)
     monkeypatch.delenv("DEEPTUTOR_NEXT_DIST_DIR", raising=False)
-    calls = []
-
-    def build(command, *, cwd, env=None, **kwargs):
-        calls.append(command)
-        assert cwd == source
-        if command[-2:] == ["run", "build"]:
-            assert env["DEEPTUTOR_NEXT_DIST_DIR"] == ".next-build"
-            make_web_build(tmp_path)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(_deeptutor_launcher.subprocess, "run", build)
+    npm, calls = fake_npm(tmp_path)
+    monkeypatch.setattr(stack.shutil, "which", lambda name: npm if name == "npm" else name)
+    monkeypatch.setattr(stack, "source_frontend_settings", lambda _home: ("http://127.0.0.1:8200", False))
+    project_root = Path(stack.__file__).resolve().parents[1]
+    # The fixture home contains no application venv: only the interpreter
+    # selection is redirected; the browser/API service ports remain untouched.
+    import deeptutor.runtime.source_python as interpreter
+    original_command = interpreter.source_python_command
+    original_environment = interpreter.configure_source_runtime
+    monkeypatch.setattr(
+        stack, "source_python_command", lambda _home, args: original_command(project_root, args)
+    )
+    monkeypatch.setattr(
+        stack, "configure_source_runtime", lambda env, _home: original_environment(env, project_root)
+    )
+    monkeypatch.setattr(stack, "_ensure_web_dependencies", lambda *_args: None)
     for _ in range(2):
         stack._prepare_web_runtime()
-    assert calls == [["npm", "run", "build"]]
+    assert calls.read_text(encoding="utf-8").splitlines() == ["run build"]
     assert (source / ".next-web" / "server.js").is_file()
     payload = json.loads(
-        (source / ".next-build" / _deeptutor_launcher.SOURCE_BUILD_MARKER).read_text()
+        (source / ".next-build" / ".deeptutor-build.json").read_text()
     )
     assert len(payload["fingerprint"]) == 64
 
@@ -228,12 +265,12 @@ def test_build_failure_keeps_previous_runtime(monkeypatch, tmp_path):
     sentinel.write_text("last accepted build", encoding="utf-8")
     monkeypatch.setattr(stack, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(stack.shutil, "which", lambda name: name)
-    monkeypatch.setattr(_deeptutor_launcher, "_ensure_web_dependencies", lambda *_args: None)
+    monkeypatch.setattr(stack, "_ensure_web_dependencies", lambda *_args: None)
     monkeypatch.setattr(
-        _deeptutor_launcher, "_ensure_source_production_build",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(SystemExit("npm build failed")),
+        stack, "_run_web_build",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("生产前端构建失败，退出码 1")),
     )
-    with pytest.raises(SystemExit, match="npm build failed"):
+    with pytest.raises(RuntimeError, match="退出码 1"):
         stack._prepare_web_runtime()
     assert sentinel.read_text(encoding="utf-8") == "last accepted build"
 
