@@ -2,7 +2,7 @@
 """Testlab 本地/服务器三件套启动器(纯标准库,Windows + Linux 通用)。
 
 服务:
-  backend   :8200  uvicorn deeptutor.api.main:app    健康 /health
+  backend   :8200  uvicorn deeptutor.api.main:app    健康 /api/v2/auth/me
   langgraph :2026  scripts/start_langgraph_2026.py    健康 /ok
   web       :3782  node ./scripts/dev.mjs -p 3782     健康 /testlab/projects
 
@@ -55,6 +55,7 @@ import json
 import os
 import shutil
 import signal
+import shlex
 import socket
 import subprocess
 import sys
@@ -133,6 +134,11 @@ from deeptutor.runtime.source_python import (
     source_python,
     source_python_command,
 )
+from deeptutor.testlab_backend.agents.web_mcp.shared_browser import (
+    browser_process_facts as shared_browser_facts,
+    browser_process_matches, browser_root, managed_browser_identity, probe_cdp,
+    profile_dir, register_browserskill_instance, write_browser_owner,
+)
 
 
 LOG_DIR = REPO_ROOT / "logs"
@@ -164,6 +170,7 @@ class Service:
     port: int
     health_path: str
     command: list[str] = field(default_factory=list)
+    log_path: Path | None = field(default=None, repr=False)
     cwd: Path = REPO_ROOT
     startup_timeout: float = 90.0
     # 307/302 也算活着(前端根路径会重定向)
@@ -177,7 +184,7 @@ class Service:
 
     @property
     def log_file(self) -> Path:
-        return LOG_DIR / f"{self.key}.log"
+        return self.log_path or LOG_DIR / f"{self.key}.log"
 
     @property
     def health_url(self) -> str:
@@ -227,11 +234,12 @@ def build_services(web_mode: str = "start") -> list[Service]:
             key="backend_8200",
             name="backend :8200",
             port=8200,
-            health_path="/health",
+            health_path="/api/v2/auth/me",
             command=source_python_command(REPO_ROOT, [
                 "-m", "uvicorn", "deeptutor.api.main:app", "--host", "0.0.0.0", "--port", "8200",
             ]),
             startup_timeout=120.0,
+            extra_env={"DEEPTUTOR_ENABLE_TESTLAB": "1"},
         ),
         Service(
             key="langgraph_2026",
@@ -278,8 +286,158 @@ def build_services(web_mode: str = "start") -> list[Service]:
     return services
 
 
-# --------------------------------------------------------------------------- #
-# 基础工具
+def shared_chrome_enabled() -> bool:
+    return os.environ.get("TESTLAB_ENABLE_SHARED_CHROME", "1").strip().lower() not in ("0", "false", "no")
+
+
+def chrome_cdp_port() -> int:
+    from deeptutor.testlab_backend.agents.web_mcp.shared_browser import cdp_endpoint
+    from urllib.parse import urlparse
+    return int(urlparse(cdp_endpoint()).port)
+
+
+def find_test_chrome() -> Path | None:
+    configured = os.environ.get("TESTLAB_CHROME_EXECUTABLE", "").strip()
+    if configured:
+        path = Path(configured)
+        if not path.is_file():
+            raise RuntimeError("TESTLAB_CHROME_EXECUTABLE 不是有效的 Chrome 可执行文件")
+        if path.name.lower() not in {"chrome.exe", "chrome", "chromium", "chromium-browser"}:
+            raise RuntimeError(
+                f"TESTLAB_CHROME_EXECUTABLE 不是 Chrome 浏览器程序: {path.name}；"
+                "不得把脚本宿主或进程查看器当作测试浏览器"
+            )
+        return path
+    candidates = [shutil.which(name) for name in ("chrome", "google-chrome", "chromium", "chromium-browser")]
+    if os.name == "nt":
+        for variable in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            root = os.environ.get(variable)
+            if root:
+                candidates.append(str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    paths = [Path(item) for item in candidates if item and Path(item).is_file()]
+    return paths[0] if paths else None
+
+
+def shared_chrome_service(executable: Path) -> Service:
+    return Service(
+        key="shared_chrome", name=f"test Chrome :{chrome_cdp_port()}",
+        port=chrome_cdp_port(), health_path="/json/version",
+        command=[str(executable), f"--remote-debugging-port={chrome_cdp_port()}",
+                 "--remote-debugging-address=127.0.0.1", f"--user-data-dir={profile_dir()}",
+                 "--no-first-run", "--no-default-browser-check", "--new-window", "about:blank"],
+        startup_timeout=30.0,
+    )
+
+
+def _recover_spawned_chrome(service: Service) -> bool:
+    """Finish a failed registration without adopting arbitrary CDP listeners."""
+    import datetime as dt
+    import re
+
+    record = read_pid_record(service)
+    if not record or not isinstance(record.get("pid"), int) or record["pid"] <= 0:
+        return False
+    pid = record["pid"]
+    if not isinstance(record.get("cmd"), list) or any(not isinstance(arg, str) for arg in record["cmd"]):
+        return False
+    if subprocess.list2cmdline(record["cmd"]) != subprocess.list2cmdline(service.command):
+        return False
+    if browser_process_matches(pid) is not True:
+        return False
+    # The latest start block must explicitly prove that THIS launcher spawned
+    # this PID. A stale pid file or a port match alone is never sufficient.
+    pattern = re.compile(
+        r"===== (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) start: (\S.*) =====\r?\n"
+        r"\[spawn\] shared_chrome: breakaway OK pid=(\d+)(?=\r?\n)"
+    )
+    try:
+        matches = list(pattern.finditer(service.log_file.read_text(encoding="utf-8", errors="replace")))
+    except OSError:
+        return False
+    if not matches or int(matches[-1].group(3)) != pid:
+        return False
+    if matches[-1].group(2) not in {
+        subprocess.list2cmdline(service.command), " ".join(service.command),
+    }:
+        return False
+    try:
+        started = dt.datetime.strptime(matches[-1].group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+        facts = shared_browser_facts(pid)
+        if not facts or abs(facts["created_at"] - started) > 2.0:
+            return False
+        write_browser_owner(pid)
+        probe_cdp()
+    except KeyError:
+        return False
+    except (ValueError, OSError, RuntimeError) as exc:
+        try:
+            with service.log_file.open("a", encoding="utf-8") as log:
+                log.write(f"[registration-failed] pid={pid}: {type(exc).__name__}: {exc}\n")
+        except OSError:
+            pass
+        return False
+    print(f"✅ 平台专用 Chrome 已补登记并复用 (PID {pid})")
+    return True
+
+
+def ensure_shared_chrome_cli() -> int:
+    """Only this module launches/reuses the one managed test Chrome."""
+    executable = find_test_chrome()
+    if executable is None:
+        raise RuntimeError("找不到 Chrome；请设置 TESTLAB_CHROME_EXECUTABLE")
+    service = shared_chrome_service(executable)
+    identity = managed_browser_identity()
+    if identity and browser_process_matches(identity["pid"]) is True:
+        probe_cdp()
+        print(f"✅ 平台专用 Chrome 已复用 (PID {identity['pid']})")
+        return 0
+    if health_ok(service) or port_in_use(service.port):
+        # A process may survive a failed registration. Recover it only if the
+        # launcher's own spawn log, exact arguments, live PID and CDP all agree.
+        if not _recover_spawned_chrome(service):
+            raise RuntimeError("CDP 端口已有未核验进程，拒绝另开浏览器或复用其他 profile")
+        return 0
+    pid = spawn(service)
+    if not wait_healthy(service, pid, service.startup_timeout):
+        if browser_process_matches(pid) is True:
+            terminate(service, pid)
+        clear_pid(service)
+        raise RuntimeError(f"平台专用 Chrome 启动失败，查看 {service.log_file}")
+    try:
+        write_browser_owner(pid)
+        probe_cdp()
+    except (OSError, RuntimeError):
+        if browser_process_matches(pid) is True:
+            terminate(service, pid)
+        raise
+    print(f"✅ 平台专用 Chrome 已就绪 (PID {pid}, profile={profile_dir()})")
+    return 0
+
+
+def start_shared_chrome() -> None:
+    result = ensure_shared_chrome_cli()
+    if result:
+        raise RuntimeError("平台专用 Chrome 启动失败")
+
+
+def cmd_browser_login(args: argparse.Namespace) -> int:
+    """The supplied ID must be independently verified in this profile's extension."""
+    if not args.browser:
+        print("❌ --browser 必填：请在平台专用 Chrome 窗口的 BrowserSkill 扩展中复制实例 ID")
+        return 2
+    from deeptutor.testlab_backend.api.v2.bsk_daemon import require_browserskill_ready
+    import asyncio
+    try:
+        ensure_shared_chrome_cli()
+        status = asyncio.run(require_browserskill_ready())
+        if len([item for item in status.browsers if not item.unresponsive and item.instance_id == args.browser]) != 1:
+            raise RuntimeError("该 BrowserSkill 实例未连接或不可操作，请回到专用 Chrome 核对扩展状态")
+        register_browserskill_instance(args.browser)
+    except Exception as exc:
+        print(f"❌ 无法核验并登记扩展实例: {exc}")
+        return 1
+    print("✅ 已登记你在专用 Chrome 扩展中核验的实例；普通 DOM 仍受扩展 Automation 设置约束")
+    return 0
 # --------------------------------------------------------------------------- #
 def child_env() -> dict[str, str]:
     """子进程环境:去掉代理与 PYTHONPATH(PYTHONPATH 会触发基座 sitecustomize 探针)。
@@ -378,6 +536,11 @@ def pid_matches_service(service: Service, pid: int) -> bool | None:
     """Fail closed when identity cannot be verified; never kill by stale PID."""
     if not pid_alive(pid):
         return False
+    if service.key == "shared_chrome":
+        identity = managed_browser_identity()
+        if identity is None or identity["pid"] != pid:
+            return False
+        return browser_process_matches(pid)
     if service.key not in {"langgraph_worker_1", "langgraph_worker_2"}:
         return True
     if os.name != "nt":
@@ -690,6 +853,13 @@ def selected_services(
         setattr(args, "foreground", True)
         setattr(args, "only", single)
     all_services = build_services(args.web_mode)
+    chrome_service = Service(
+        key="shared_chrome", name=f"test Chrome :{chrome_cdp_port()}",
+        port=chrome_cdp_port(), health_path="/json/version", startup_timeout=30.0,
+    )
+    action = getattr(args, "action", None)
+    if action in {"start", "restart", "stop", "status"} or action is None:
+        all_services.append(chrome_service)
     if args.only:
         wanted = {item.strip() for item in args.only.split(",") if item.strip()}
         services = [
@@ -700,6 +870,12 @@ def selected_services(
             raise SystemExit(f"未知服务: {args.only}")
     else:
         services = all_services
+    if action in {"start", "restart"} and (
+        not shared_chrome_enabled() or (
+            args.only and not any(service.key == "shared_chrome" for service in services)
+        )
+    ):
+        services = [service for service in services if service.key != "shared_chrome"]
     explicit_keys = {service.key for service in services}
     selected_keys = set(explicit_keys)
     if include_dependencies and getattr(args, "action", "start") in {"start", "restart"}:
@@ -707,7 +883,7 @@ def selected_services(
             selected_keys.add("langgraph_2026")
         if "langgraph_2026" in selected_keys:
             selected_keys.add("backend_8200")
-    start_priority = {"backend_8200": 0, "web_3782": 1, "langgraph_2026": 2}
+    start_priority = {"shared_chrome": 0, "backend_8200": 1, "web_3782": 1, "langgraph_2026": 2}
     return sorted(
         (service for service in all_services if service.key in selected_keys),
         key=lambda item: start_priority.get(item.key, 3),
@@ -734,6 +910,14 @@ def cmd_start(args: argparse.Namespace) -> int:
         print(f"▶ 前台托管 {service.name}；不启动重复进程，不代表 Windows 服务已注册", flush=True)
         return start_queue_worker(service)
     full_stack = not args.only
+    if args.action in {"start", "restart"} and shared_chrome_enabled() and (
+        not args.only or any(service.key == "shared_chrome" for service in services)
+    ):
+        try:
+            start_shared_chrome()
+        except (OSError, RuntimeError) as exc:
+            print(f"❌ 平台专用 Chrome 未就绪: {exc}")
+            return 1
     try:
         ensure_testlab_dependencies(services)
     except PostgresDependencyError as exc:
@@ -756,7 +940,15 @@ def cmd_start(args: argparse.Namespace) -> int:
     for service in services:
         print(f"▶ {service.name}")
 
-        if failures and not service.key.startswith("langgraph_"):
+        if failures:
+            continue
+        if service.key == "shared_chrome":
+            try:
+                ensure_shared_chrome_cli()
+            except (OSError, RuntimeError) as exc:
+                print(f"  ❌ {exc}")
+                failures.append(service.name)
+                break
             continue
         already_healthy = health_ok(service)
         if already_healthy:
@@ -952,13 +1144,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    services = build_services(args.web_mode)
-    if args.only:
-        wanted = {x.strip() for x in args.only.split(",") if x.strip()}
-        services = [s for s in services if s.key in wanted or str(s.port) in wanted]
-        if not services:
-            print(f"❌ 未知服务: {args.only}")
-            return 2
+    try:
+        services, _ = selected_services(args, include_dependencies=False)
+    except SystemExit as exc:
+        print(f"❌ {exc}")
+        return 2
     print(f"{'服务':<18}{'端口':<8}{'进程':<10}{'健康':<8}日志")
     unhealthy = 0
     for service in services:
@@ -1140,9 +1330,10 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument("action", nargs="?", default="start", choices=["start", "stop", "status", "restart", "dsh"])
+    parser.add_argument("action", nargs="?", default="start", choices=["start", "stop", "status", "restart", "dsh", "browser-login"])
     parser.add_argument("task", nargs="*", help='dsh 子命令的任务文本(仅 action=dsh 时有效),如: dsh "打开百度 截图"')
     parser.add_argument("--only", default=None, help="只操作指定服务: 8200,2026,3782 或 key,逗号分隔")
+    parser.add_argument("--browser", default=None, help="browser-login 的 BrowserSkill 扩展实例 ID（在专用 profile 的扩展中复制）")
     parser.add_argument("--foreground", action="store_true", help="start 后前台跟随日志,Ctrl+C 停止全部")
     parser.add_argument(
         "--web-mode",
@@ -1170,6 +1361,7 @@ def main(argv: list[str] | None = None) -> int:
         "stop": cmd_stop,
         "status": cmd_status,
         "restart": cmd_restart,
+        "browser-login": cmd_browser_login,
         "dsh": cmd_dsh,
     }
     return handlers[args.action](args)

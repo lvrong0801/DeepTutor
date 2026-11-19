@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -32,16 +31,10 @@ from langgraph.pregel import Pregel
 from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import (
     DshConfig,
     DshWebAgentExecutor,
-    begin_dsh_capture,
     dsh_session_home,
-    finish_dsh_capture,
-    load_dsh_session,
-    save_dsh_session,
-    skill_manifest_sha256,
 )
 from deeptutor.testlab_backend.agents.web_mcp.dsh_assets import (
     DshAgentAssets,
-    DshRunControl,
     build_runtime_env_for_assets,
     render_patch_yml_for_assets,
     resolve_bound_mcp_assets,
@@ -56,12 +49,6 @@ logger = logging.getLogger(__name__)
 
 # thread_id -> dsh session_id 进程内映射(按 slug 分隔,不同 agent 不共享)
 _thread_to_session_by_slug: dict[str, dict[str, str]] = {}
-
-
-def dsh_session_cwd(thread_id: str, agent_slug: str = "web_agent") -> Path:
-    """Stable cwd for new sessions; every turn still owns its execution files."""
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import dsh_session_cwd as session_cwd
-    return session_cwd(_runtime_dir(thread_id), agent_slug)
 
 
 # ===================================================================== 资产注册表
@@ -83,24 +70,36 @@ def _session_file(slug: str, thread_id: str) -> Path:
 
 
 def _get_session_id(slug: str, thread_id: str) -> Optional[str]:
-    session_id = load_dsh_session(_runtime_dir(thread_id), slug).session_id
-    if session_id:
-        _thread_to_session_by_slug.setdefault(slug, {})[thread_id] = session_id
-    return session_id
+    session = _thread_to_session_by_slug.setdefault(slug, {})
+    if session_id := session.get(thread_id):
+        return session_id
+    try:
+        document = json.loads(_session_file(slug, thread_id).read_text(encoding="utf-8"))
+        session_id = document["session_id"]
+        # 原 Web session.json 没有 slug 字段，只对 Web 做这一兼容。
+        if document.get("agent_slug", slug) != slug:
+            raise ValueError("会话映射属于另一个 agent")
+        if isinstance(session_id, str) and session_id:
+            session[thread_id] = session_id
+            return session_id
+    except (OSError, ValueError, KeyError, TypeError):
+        logger.warning("[dsh-driver:%s] 无可用持久会话，将新建 session: thread=%s", slug, thread_id)
+    return None
 
 
-def _session_cwd(slug: str, thread_id: str) -> Path:
-    return load_dsh_session(_runtime_dir(thread_id), slug).cwd
-
-
-def _save_session_id(slug: str, thread_id: str, session_id: str, cwd: Optional[Path] = None) -> None:
-    state = save_dsh_session(_runtime_dir(thread_id), slug, session_id, cwd)
-    _thread_to_session_by_slug.setdefault(slug, {})[thread_id] = state.session_id
+def _save_session_id(slug: str, thread_id: str, session_id: str) -> None:
+    if not isinstance(session_id, str) or not session_id:
+        raise ValueError("dsh session_id 必须是非空字符串")
+    target = _session_file(slug, thread_id)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"session_id": session_id, "agent_slug": slug}), encoding="utf-8")
+    temporary.replace(target)
+    _thread_to_session_by_slug.setdefault(slug, {})[thread_id] = session_id
 
 _ASSETS_REGISTRY: dict[str, DshAgentAssets] = {}
 _ORIGINAL_MODULES = {
     "web_agent": "web_mcp", "api_agent": "api", "perf_agent": "perf",
-    "perf_llm_agent": "perf_llm", "perf_business_agent": "perf_business",
     "security_agent": "security", "android_agent": "android",
     "testcase_generator_agent": "testcase", "scheduler_agent": "scheduler",
     "infra_agent": "infra", "chat_agent": "chat",
@@ -136,30 +135,6 @@ def _build_assets_for(slug: str) -> DshAgentAssets:
             skills_dirs=[_REPO_ROOT / ".claude" / "skills" / "perf"],
             memory_label="性能测试助手",
             memory_ws_root=Path(settings.perf_workspace_root).resolve(),
-            enable_playwright_mcp=False,
-        )
-
-    if slug == "perf_llm_agent":
-        return DshAgentAssets(
-            agent_slug="perf_llm_agent",
-            prompt_base_file=_REPO_ROOT / "data" / "dsh_profile_perf_llm_agent" / "perf_llm_agent_prompt.txt",
-            biz_mcp_url="http://127.0.0.1:8018/mcp",
-            biz_mcp_server_name="testlab_perf_llm",
-            skills_dirs=[_REPO_ROOT / ".claude" / "skills" / "perf_llm"],
-            memory_label="大模型性能测试助手",
-            memory_ws_root=Path(settings.perf_workspace_root).resolve().with_name("perftest_llm"),
-            enable_playwright_mcp=False,
-        )
-
-    if slug == "perf_business_agent":
-        return DshAgentAssets(
-            agent_slug="perf_business_agent",
-            prompt_base_file=_REPO_ROOT / "data" / "dsh_profile_perf_business_agent" / "perf_business_agent_prompt.txt",
-            biz_mcp_url="http://127.0.0.1:8019/mcp",
-            biz_mcp_server_name="testlab_perf_business",
-            skills_dirs=[_REPO_ROOT / ".claude" / "skills" / "perf_business"],
-            memory_label="常规业务性能测试助手",
-            memory_ws_root=Path(settings.perf_workspace_root).resolve().with_name("perftest_business"),
             enable_playwright_mcp=False,
         )
 
@@ -221,7 +196,7 @@ def _build_assets_for(slug: str) -> DshAgentAssets:
             prompt_base_file=_REPO_ROOT / "data" / "dsh_profile_infra_agent" / "infra_agent_prompt.txt",
             biz_mcp_url="http://127.0.0.1:8017/mcp",
             biz_mcp_server_name="testlab_infra",
-            skills_dirs=[_REPO_ROOT / ".claude" / "skills" / "infra"],
+            skills_dirs=[_REPO_ROOT / ".claude" / "skills" / "perf"],
             memory_label="工具库助手",
             memory_ws_root=(_REPO_ROOT / "backend" / "workspace" / "infra").resolve(),
             enable_playwright_mcp=False,
@@ -258,34 +233,19 @@ def get_assets(slug: str) -> DshAgentAssets:
             prompt_loader=_load_original_prompt(slug),
             inherit_mcp_bindings=True,
             enable_playwright_mcp=False,
-            enable_tool_guards=(slug == "web_agent"),
+            enable_tool_guards=True,
             shared_cli_apps=True,
         )
     return _ASSETS_REGISTRY[slug]
 
 
-def _scoped_prompt_loader(
-    assets: DshAgentAssets,
-    context: dict[str, object],
-    enable_rag: bool,
-    run_control: Optional[DshRunControl] = None,
-):
-    """不改变缓存的原资产；chat 只读取本次选定的技能来源。"""
+def _scoped_prompt_loader(assets: DshAgentAssets, context: dict[str, object], enable_rag: bool):
+    """不改变缓存的原资产；仅给本次 run 附加原生 chat 的固定技能全文。"""
     if assets.agent_slug != "chat_agent":
         return assets.prompt_loader
-    from deeptutor.testlab_backend.agents.chat.profile import _chat_skills_section
+    from deeptutor.testlab_backend.agents.chat.agent import _chat_skills_section
 
-    control = run_control or DshRunControl()
-    if control.skill_variant != "live" and control.skills_snapshot_root is None:
-        raise ValueError("chat 技能变体缺少可信快照，禁止回退 live 全局目录")
-    snapshot_root = (
-        Path(control.skills_snapshot_root) / "chat"
-        if control.skills_snapshot_root is not None else None
-    )
-    # skill-evolver 后续由 Harness 按需加载，不能再随 chat 技能全文注入一次。
-    section = _chat_skills_section(
-        snapshot_root=snapshot_root, skip_names={"skill-evolver"},
-    )
+    section = _chat_skills_section()
     if not section.strip():
         return assets.prompt_loader
     original = assets.prompt_loader
@@ -321,47 +281,24 @@ def _load_original_prompt(slug: str):
         from importlib import import_module
 
         module = import_module(
-            f"deeptutor.testlab_backend.agents.{_ORIGINAL_MODULES[slug]}.profile"
+            f"deeptutor.testlab_backend.agents.{_ORIGINAL_MODULES[slug]}.agent"
         )
         return module.SYSTEM_PROMPT
 
     return load
 
 
-def _run_context(
-    config: Optional[RunnableConfig], slug: str = "",
-) -> tuple[dict[str, object], dict[str, str]]:
+def _run_context(config: Optional[RunnableConfig]) -> tuple[dict[str, object], dict[str, str]]:
     cfg = dict(config or {})
     merged = dict(cfg.get("configurable") or {})
-    for key, value in _config_metadata(config).items():
-        if value not in (None, "") or key not in merged:
-            merged[key] = value
-    from deeptutor.testlab_backend.agents.web_mcp.browser_execution import execution_config
-    normalized = execution_config({"configurable": merged}) if slug == "web_agent" else merged
+    merged.update(_config_metadata(config))
     context = {
         key: str(merged.get(key) or "")
         for key in ("project_identifier", "folder_id", "project_id", "kb_name", "web_execution_mode",
                     "browser_auth_dataset", "browser_auth_row", "sub_function_id")
     }
-    domain_resource_keys = {
-        "android_agent": ("scenario_id", "device_id", "app_package", "apk_path"),
-        "perf_agent": ("scenario_id", "dataset_id", "llm_env_profile_id", "graph_id", "model_id"),
-        "security_agent": ("pentest_id",),
-        "infra_agent": ("infra_target_id", "target_id"),
-        "scheduler_agent": ("schedule_id", "dataset_name", "device_id", "target_id", "target_module"),
-    }.get(slug, ())
-    for key in domain_resource_keys:
-        if merged.get(key) is not None:
-            context[key] = str(merged[key])
-    if slug == "web_agent":
-        context["web_execution_mode"] = str(normalized.get("web_execution_mode") or "")
     context["enable_rag"] = not _rag_explicitly_disabled(merged.get("enable_rag"))
-    # LangGraph injects this identity server-side after authentication. Never
-    # let a client-supplied user_id replace it in a resource-binding run.
-    context["user_id"] = str(merged.get("langgraph_auth_user_id") or merged.get("user_id") or merged.get("current_user_id") or "")
-    candidate = merged.get("api_execution_candidate")
-    if isinstance(candidate, dict):
-        context["api_execution_candidate"] = candidate
+    context["user_id"] = str(merged.get("user_id") or merged.get("current_user_id") or "")
     override = {
         key: str(merged[key]).strip()
         for key in ("llm_model", "llm_api_base", "llm_api_key") if merged.get(key)
@@ -422,170 +359,18 @@ def _config_metadata(config: Optional[RunnableConfig]) -> dict:
     return dict(md) if isinstance(md, dict) else {}
 
 
-def _api_plugin_rows(control: DshRunControl, context: dict[str, object], execution_root: Path) -> list[dict]:
-    """Materialize only a server-owned API grant, never a model-selected target."""
-    binding_path = control.api_binding_file
-    if binding_path is None:
-        return []
-    binding = json.loads(Path(binding_path).resolve().read_text(encoding="utf-8"))
-    if not isinstance(binding, dict) or binding.get("protocol") != "testlab.api.runtime.v1":
-        raise ValueError("API runtime binding has an invalid protocol")
-    project = str(context.get("project_id") or context.get("project_identifier") or "")
-    user = str(context.get("user_id") or "")
-    if (project and binding.get("projectId") != project) or (user and binding.get("userId") != user):
-        raise ValueError("API runtime binding ownership differs from the authorized run")
-    # A generated audit location stays within this execution, never a selected
-    # personal directory. The compiled package remains the runtime boundary.
-    binding["auditFile"] = str(execution_root / "api-audit.jsonl")
-    generated = execution_root / "api-runtime-binding.json"
-    generated.write_text(json.dumps(binding, ensure_ascii=False, indent=2), encoding="utf-8")
-    package = _REPO_ROOT / "deeptutor/testlab_backend/dsh_plugins/domains/api"
-    entry = package / "lib/index.js"
-    if not entry.is_file():
-        raise RuntimeError("API native plugin has no compiled entry")
-    preload = execution_root / "api-preload.cjs"
-    from deeptutor.testlab_backend.provider.agent_contracts import (
-        cli_manifest_for_dsh, install_dsh_domain_preload,
-    )
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DSH_BIN_DEFAULT
-    preload.write_text(install_dsh_domain_preload(
-        preload, package, cli_manifest=cli_manifest_for_dsh(DSH_BIN_DEFAULT),
-    ), encoding="utf-8")
-    return [{"insert": [{
-        "id": "testlab-domain-api", "name": entry.as_uri(),
-        "config": {"configFile": generated.as_posix()},
-    }]}]
-
-
-def _android_plugin_rows(control: DshRunControl, context: dict[str, object], execution_root: Path) -> list[dict]:
-    """Create a server-owned device binding with no shell/model override path."""
-    if control.app_binding_file is None:
-        return []
-    binding = json.loads(Path(control.app_binding_file).resolve().read_text(encoding="utf-8"))
-    if not isinstance(binding, dict) or binding.get("protocol") != "testlab.android.runtime.v1":
-        raise ValueError("Android runtime binding has an invalid protocol")
-    projects = {str(context.get(key) or "") for key in ("project_id", "project_identifier")} - {""}
-    user = str(context.get("user_id") or "")
-    if (projects and binding.get("projectId") not in projects) or (user and binding.get("userId") != user):
-        raise ValueError("Android runtime binding ownership differs from the authorized run")
-    binding["auditFile"] = str(execution_root / "android-audit.jsonl")
-    generated = execution_root / "android-runtime-binding.json"
-    generated.write_text(json.dumps(binding, ensure_ascii=False, indent=2), encoding="utf-8")
-    package = _REPO_ROOT / "deeptutor/testlab_backend/dsh_plugins/domains/android"
-    entry = package / "lib/index.js"
-    if not entry.is_file():
-        raise RuntimeError("Android native plugin has no compiled entry")
-    preload = execution_root / "android-preload.cjs"
-    from deeptutor.testlab_backend.provider.agent_contracts import (
-        cli_manifest_for_dsh, install_dsh_domain_preload,
-    )
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DSH_BIN_DEFAULT
-    preload.write_text(install_dsh_domain_preload(
-        preload, package, cli_manifest=cli_manifest_for_dsh(DSH_BIN_DEFAULT),
-    ), encoding="utf-8")
-    return [{"insert": [{
-        "id": "testlab-domain-android", "name": entry.as_uri(),
-        "config": {"configFile": generated.as_posix()},
-    }]}]
-
-
-def _infra_plugin_rows(control: DshRunControl, context: dict[str, object], execution_root: Path) -> list[dict]:
-    """Materialize an explicit trusted infra-target grant, defaulting off."""
-    if control.infra_binding_file is None:
-        return []
-    binding = json.loads(Path(control.infra_binding_file).resolve().read_text(encoding="utf-8"))
-    if not isinstance(binding, dict) or binding.get("protocol") != "testlab.infra.runtime.v1":
-        raise ValueError("infra runtime binding has an invalid protocol")
-    projects = {str(context.get(key) or "") for key in ("project_id", "project_identifier")} - {""}
-    user = str(context.get("user_id") or "")
-    if (projects and binding.get("projectId") not in projects) or (user and binding.get("userId") != user):
-        raise ValueError("infra runtime binding ownership differs from the authorized run")
-    generated = execution_root / "infra-runtime-binding.json"
-    generated.write_text(json.dumps(binding, ensure_ascii=False, indent=2), encoding="utf-8")
-    package = _REPO_ROOT / "deeptutor/testlab_backend/dsh_plugins/domains/infra"
-    entry = package / "lib/index.js"
-    if not entry.is_file():
-        raise RuntimeError("infra native plugin has no compiled entry")
-    preload = execution_root / "infra-preload.cjs"
-    from deeptutor.testlab_backend.provider.agent_contracts import cli_manifest_for_dsh, install_dsh_domain_preload
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DSH_BIN_DEFAULT
-    preload.write_text(install_dsh_domain_preload(
-        preload, package, cli_manifest=cli_manifest_for_dsh(DSH_BIN_DEFAULT),
-    ), encoding="utf-8")
-    return [{"insert": [{"id": "testlab-domain-infra", "name": entry.as_uri(), "config": {"configFile": generated.as_posix()}}]}]
-
-
-def _perf_plugin_rows(control: DshRunControl, context: dict[str, object], execution_root: Path) -> list[dict]:
-    """Bind the existing bounded plan without moving its output or credentials."""
-    if control.perf_binding_file is None:
-        return []
-    binding = json.loads(Path(control.perf_binding_file).resolve().read_text(encoding="utf-8"))
-    if not isinstance(binding, dict) or binding.get("protocol") != "testlab.perf.runtime.v1":
-        raise ValueError("perf runtime binding has an invalid protocol")
-    project = str(context.get("project_id") or context.get("project_identifier") or "")
-    user = str(context.get("user_id") or "")
-    if (project and binding.get("projectId") != project) or (user and binding.get("userId") != user):
-        raise ValueError("perf runtime binding ownership differs from the authorized run")
-    binding["outputRoot"] = str(execution_root / "perf-plan")
-    generated = execution_root / "perf-runtime-binding.json"
-    generated.write_text(json.dumps(binding, ensure_ascii=False, indent=2), encoding="utf-8")
-    package = _REPO_ROOT / "deeptutor/testlab_backend/dsh_plugins/domains/perf"
-    entry = package / "lib/index.js"
-    if not entry.is_file():
-        raise RuntimeError("perf native plugin has no compiled entry")
-    preload = execution_root / "perf-preload.cjs"
-    from deeptutor.testlab_backend.provider.agent_contracts import cli_manifest_for_dsh, install_dsh_domain_preload
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DSH_BIN_DEFAULT
-    preload.write_text(install_dsh_domain_preload(
-        preload, package, cli_manifest=cli_manifest_for_dsh(DSH_BIN_DEFAULT),
-    ), encoding="utf-8")
-    return [{"insert": [{"id": "testlab-domain-perf", "name": entry.as_uri(), "config": {"configFile": generated.as_posix()}}]}]
-
-
-def _scheduler_plugin_rows(control: DshRunControl, context: dict[str, object], execution_root: Path) -> list[dict]:
-    """Bind one server-authorized scheduled task; never infer execution from its trigger receipt."""
-    if control.scheduler_binding_file is None:
-        return []
-    binding = json.loads(Path(control.scheduler_binding_file).resolve().read_text(encoding="utf-8"))
-    if not isinstance(binding, dict) or binding.get("protocol") != "testlab.scheduler.runtime.v1":
-        raise ValueError("scheduler runtime binding has an invalid protocol")
-    projects = {str(context.get(key) or "") for key in ("project_id", "project_identifier")} - {""}
-    user = str(context.get("user_id") or "")
-    if (projects and binding.get("projectId") not in projects) or (user and binding.get("userId") != user):
-        raise ValueError("scheduler runtime binding ownership differs from the authorized run")
-    generated = execution_root / "scheduler-runtime-binding.json"
-    generated.write_text(json.dumps(binding, ensure_ascii=False, indent=2), encoding="utf-8")
-    package = _REPO_ROOT / "deeptutor/testlab_backend/dsh_plugins/domains/scheduler"
-    entry = package / "lib/index.js"
-    if not entry.is_file():
-        raise RuntimeError("scheduler native plugin has no compiled entry")
-    preload = execution_root / "scheduler-preload.cjs"
-    from deeptutor.testlab_backend.provider.agent_contracts import cli_manifest_for_dsh, install_dsh_domain_preload
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DSH_BIN_DEFAULT
-    preload.write_text(install_dsh_domain_preload(
-        preload, package, cli_manifest=cli_manifest_for_dsh(DSH_BIN_DEFAULT),
-    ), encoding="utf-8")
-    return [{"insert": [{"id": "testlab-domain-scheduler", "name": entry.as_uri(), "config": {"configFile": generated.as_posix()}}]}]
-
-
 # ===================================================================== node factory
 
 
-def _make_runner_node(
-    slug: str, run_control: Optional[DshRunControl] = None,
-):
+def _make_runner_node(slug: str):
     """为指定 slug 返回一个 dsh_runner node 函数(闭包持有 slug)."""
-    control = run_control or DshRunControl()
-    if not isinstance(control, DshRunControl):
-        raise TypeError("dsh run_control 必须由可信后端构造")
-
     async def _dsh_runner_node(state: MessagesState, config: RunnableConfig) -> dict:
         thread_id = _extract_thread_id(state, config)
         user_text = _extract_latest_user_text(state)
         if not user_text:
             return {"messages": [AIMessage(content="(空输入,dsh 未执行)")]}
 
-        context, model_override = _run_context(config, slug)
+        context, model_override = _run_context(config)
         project_id = context["project_identifier"]
         user_id = context["user_id"]
         session_id = _get_session_id(slug, thread_id)
@@ -595,44 +380,18 @@ def _make_runner_node(
             if not context.get("project_identifier"):
                 raise ValueError("可见 Web 测试缺少 project_identifier，拒绝读取其他项目的数据")
             try:
-                # Keep the scene's trusted data binding in the actual DSH run.
-                # Public pages with no scene/auth declaration still read no datasets.
-                context = await apply_browser_auth_context(context, required=False)
-                # Let the actual tool proxy own browser and credential discovery.
+                from deeptutor.testlab_backend.agents.web_mcp.browser_auth import apply_browser_auth_context
+                from deeptutor.testlab_backend.agents.web_mcp.shared_browser import browser_allocation
+                context.update(await apply_browser_auth_context(context, required=False), **browser_allocation())
                 assets, enable_rag = await resolve_bound_mcp_assets(
-                    get_assets(slug), runtime_context=context, run_control=control,
+                    get_assets(slug), runtime_context=context,
                 )
                 assets = replace(
-                    assets, prompt_loader=_scoped_prompt_loader(assets, context, enable_rag, control),
+                    assets, prompt_loader=_scoped_prompt_loader(assets, context, enable_rag),
                 )
                 enable_rag, context = _scoped_rag_context(slug, context, enable_rag)
                 assets = await scope_memory_workspace(assets, context)
-                if control.workspace_root is not None:
-                    assets = replace(
-                        assets, memory_ws_root=control.workspace_root,
-                        workspace_ws_root=control.workspace_root,
-                    )
-                prepared = await prepare_runtime_config(assets, enable_rag, context, thread_id, run_control=control)
-                if slug == "api_agent" and control.api_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_api_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug == "android_agent" and control.app_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_android_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug == "infra_agent" and control.infra_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_infra_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug in ("perf_agent", "perf_llm_agent") and control.perf_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_perf_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug == "scheduler_agent" and control.scheduler_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_scheduler_plugin_rows(control, context, prepared.execution_root),
-                    ])
+                prepared = await prepare_runtime_config(assets, enable_rag, context, thread_id)
                 patch = await render_patch_yml_for_assets(
                     assets, thread_id=thread_id, project_id=project_id, user_id=user_id,
                     runtime_context=context, model_override=model_override, enable_rag=enable_rag,
@@ -645,39 +404,13 @@ def _make_runner_node(
             try:
                 assets, enable_rag = await resolve_bound_mcp_assets(
                     get_assets(slug), runtime_context=context if slug == "web_agent" else None,
-                    run_control=control,
                 )
                 assets = replace(
-                    assets, prompt_loader=_scoped_prompt_loader(assets, context, enable_rag, control),
+                    assets, prompt_loader=_scoped_prompt_loader(assets, context, enable_rag),
                 )
                 enable_rag, context = _scoped_rag_context(slug, context, enable_rag)
                 assets = await scope_memory_workspace(assets, context)
-                if control.workspace_root is not None:
-                    assets = replace(
-                        assets, memory_ws_root=control.workspace_root,
-                        workspace_ws_root=control.workspace_root,
-                    )
-                prepared = await prepare_runtime_config(assets, enable_rag, context, thread_id, run_control=control)
-                if slug == "api_agent" and control.api_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_api_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug == "android_agent" and control.app_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_android_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug == "infra_agent" and control.infra_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_infra_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug in ("perf_agent", "perf_llm_agent") and control.perf_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_perf_plugin_rows(control, context, prepared.execution_root),
-                    ])
-                if slug == "scheduler_agent" and control.scheduler_binding_file is not None:
-                    assets = replace(assets, extra_patch_rows=[
-                        *assets.extra_patch_rows, *_scheduler_plugin_rows(control, context, prepared.execution_root),
-                    ])
+                prepared = await prepare_runtime_config(assets, enable_rag, context, thread_id)
                 patch = await render_patch_yml_for_assets(
                     assets, thread_id=thread_id, project_id=project_id, user_id=user_id,
                     runtime_context=context, model_override=model_override, enable_rag=enable_rag,
@@ -686,151 +419,11 @@ def _make_runner_node(
             except BaseException:
                 cleanup_browser_secret_files(runtime_dir, prepared)
                 raise
-        if slug == "api_agent" and control.api_binding_file is None and context.get("api_execution_candidate") is not None:
-            from deeptutor.testlab_backend.agents.api.dsh_binding import prepare_api_scenario_binding
-            from deeptutor.testlab_backend.config.database import async_session_factory
-            api_binding = await prepare_api_scenario_binding(
-                context, existing_session_id=session_id,
-                execution_root=prepared.execution_root, session_factory=async_session_factory,
-            )
-            if api_binding is not None:
-                session_id = api_binding.session_id
-                context = api_binding.context
-                api_control = replace(control, api_binding_file=api_binding.binding_file)
-                assets = replace(assets, extra_patch_rows=[
-                    *assets.extra_patch_rows, *_api_plugin_rows(api_control, context, prepared.execution_root),
-                ])
-                patch = await render_patch_yml_for_assets(
-                    assets, thread_id=thread_id, project_id=project_id, user_id=user_id,
-                    runtime_context=context, model_override=model_override, enable_rag=enable_rag,
-                    prepared=prepared,
-                )
-                if api_binding.new_session:
-                    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import _load_dsh_rows, _session_id
-                    from deeptutor.testlab_backend.provider.host_integration import _AuthorizationDumper, _create_only_rows
-                    _session_id(session_id)
-                    api_rows = _load_dsh_rows(patch)
-                    domain_row = next(
-                        row.get("insert", [])[0] for row in api_rows
-                        if row.get("insert", [{}])[0].get("id") == "testlab-domain-api"
-                    )
-                    creation_patch = prepared.execution_root / "cordis.create-api-session.yml"
-                    creation_patch.write_text(yaml.dump(_create_only_rows(
-                        api_rows, plugin=domain_row, cwd=_session_cwd(slug, thread_id),
-                    ), Dumper=_AuthorizationDumper, sort_keys=False, allow_unicode=True), encoding="utf-8")
-                    creator = DshWebAgentExecutor(DshConfig(
-                        dsh_home=api_control.session_home or dsh_session_home(slug),
-                        dsh_patch=creation_patch, cwd=_session_cwd(slug, thread_id),
-                        preload_script=prepared.execution_root / "api-preload.cjs",
-                    ))
-                    created_id, created_cwd = await creator.prepare_new_session(session_id=session_id)
-                    if created_id != session_id or created_cwd != _session_cwd(slug, thread_id).resolve():
-                        raise RuntimeError("DSH did not adopt the authorized API Session identity")
-                    _save_session_id(slug, thread_id, session_id, created_cwd)
-        if slug == "android_agent" and control.app_binding_file is None and context.get("scenario_id"):
-            from deeptutor.testlab_backend.agents.android.dsh_binding import prepare_android_scenario_binding
-            from deeptutor.testlab_backend.config.database import async_session_factory
-            android_binding = await prepare_android_scenario_binding(
-                context, existing_session_id=session_id,
-                execution_root=prepared.execution_root, session_factory=async_session_factory,
-            )
-            if android_binding is not None:
-                session_id = android_binding.session_id
-                context = android_binding.context
-                assets = replace(assets, extra_patch_rows=[
-                    *assets.extra_patch_rows,
-                    *_android_plugin_rows(replace(control, app_binding_file=android_binding.binding_file), context, prepared.execution_root),
-                ])
-                patch = await render_patch_yml_for_assets(
-                    assets, thread_id=thread_id, project_id=project_id, user_id=user_id,
-                    runtime_context=context, model_override=model_override, enable_rag=enable_rag,
-                    prepared=prepared,
-                )
-        if slug == "infra_agent" and control.infra_binding_file is None and context.get("infra_target_id"):
-            from deeptutor.testlab_backend.agents.infra.dsh_binding import prepare_infra_sql_binding
-            from deeptutor.testlab_backend.config.database import async_session_factory
-            infra_binding = await prepare_infra_sql_binding(
-                context, existing_session_id=session_id,
-                execution_root=prepared.execution_root, session_factory=async_session_factory,
-            )
-            if infra_binding is not None:
-                session_id = infra_binding.session_id
-                context = infra_binding.context
-                assets = replace(assets, extra_patch_rows=[
-                    *assets.extra_patch_rows,
-                    *_infra_plugin_rows(replace(control, infra_binding_file=infra_binding.binding_file), context, prepared.execution_root),
-                ])
-                patch = await render_patch_yml_for_assets(
-                    assets, thread_id=thread_id, project_id=project_id, user_id=user_id,
-                    runtime_context=context, model_override=model_override, enable_rag=enable_rag,
-                    prepared=prepared,
-                )
-        if slug == "scheduler_agent" and control.scheduler_binding_file is None and context.get("schedule_id"):
-            from deeptutor.testlab_backend.agents.scheduler.dsh_binding import prepare_scheduler_task_binding
-            from deeptutor.testlab_backend.config.database import async_session_factory
-            scheduler_binding = await prepare_scheduler_task_binding(
-                context, existing_session_id=session_id,
-                execution_root=prepared.execution_root, session_factory=async_session_factory,
-            )
-            if scheduler_binding is not None:
-                session_id = scheduler_binding.session_id
-                context = scheduler_binding.context
-                assets = replace(assets, extra_patch_rows=[
-                    *assets.extra_patch_rows,
-                    *_scheduler_plugin_rows(replace(control, scheduler_binding_file=scheduler_binding.binding_file), context, prepared.execution_root),
-                ])
-                patch = await render_patch_yml_for_assets(
-                    assets, thread_id=thread_id, project_id=project_id, user_id=user_id,
-                    runtime_context=context, model_override=model_override, enable_rag=enable_rag,
-                    prepared=prepared,
-                )
         runtime_dir = _runtime_dir(thread_id)
-        testcase_host = None
-        from deeptutor.testlab_backend.provider.host_integration import (
-            TestcaseHostSettings, install_web_guard_preload,
-        )
-        # One trusted Node executable drives both preload resolution and the
-        # child process, regardless of whether Testcase composition is enabled.
-        host_settings = TestcaseHostSettings.from_environment()
         try:
-            if slug == "testcase_generator_agent":
-                from deeptutor.testlab_backend.config.database import async_session_factory
-                from deeptutor.testlab_backend.provider.host_integration import (
-                    prepare_testcase_host_run, revoke_testcase_host_run,
-                    install_testcase_preload, _revoke_after_failure,
-                )
-                testcase_host = await prepare_testcase_host_run(
-                    assets, prepared, session_id is None, context,
-                    control.session_home or dsh_session_home(slug),
-                    host_settings, thread_id=thread_id,
-                    existing_session=session_id, session_factory=async_session_factory,
-                )
-                if testcase_host is not None:
-                    assets = testcase_host.assets
-                    session_id = testcase_host.session_id
-                    _save_session_id(slug, thread_id, session_id, _session_cwd(slug, thread_id))
-                    patch = await render_patch_yml_for_assets(
-                        assets, thread_id=thread_id, project_id=project_id,
-                        user_id=user_id, runtime_context=context,
-                        model_override=model_override, enable_rag=enable_rag, prepared=prepared,
-                    )
-            execution_dir = prepared.execution_root or patch.parent
-            if patch.parent != execution_dir:
-                raise RuntimeError("dsh patch 与 execution 工作区必须属于同一运行目录")
-            if assets.enable_tool_guards and testcase_host is None:
-                install_web_guard_preload(
-                    execution_dir / "mcp-env.cjs", node_bin=host_settings.node_bin,
-                )
-            if testcase_host is not None:
-                install_testcase_preload(
-                    execution_dir / "mcp-env.cjs", host_settings.package_path,
-                    node_bin=host_settings.node_bin,
-                    enable_web_guard=assets.enable_tool_guards,
-                )
             cfg = DshConfig(
-                dsh_patch=patch, cwd=_session_cwd(slug, thread_id), preload_script=execution_dir / "mcp-env.cjs",
-                dsh_home=control.session_home or dsh_session_home(slug),
-                node_bin=host_settings.node_bin,
+                dsh_patch=patch, cwd=runtime_dir, preload_script=runtime_dir / "mcp-env.cjs",
+                dsh_home=dsh_session_home(slug),
             )
             executor = DshWebAgentExecutor(cfg)
             executor.protect_browser_secrets(prepared.__dict__.get(_BROWSER_SECRET_VALUES, ()))
@@ -838,33 +431,15 @@ def _make_runner_node(
                 assets, thread_id, project_id, user_id, runtime_context=context,
                 model_override=model_override, enable_rag=enable_rag, prepared=prepared,
             )
-            if testcase_host is not None:
-                extra_env.update(testcase_host.environment)
-            # Capture initialization is also inside the grant ownership boundary;
-            # the stream finally below cannot clean a capture that never began.
-            capture = await begin_dsh_capture(
-                agent=slug, thread_id=thread_id, execution_id=prepared.execution_id,
-                artifact_dir=execution_dir / "learning", origin=control.origin,
-                skill_manifest_sha256=skill_manifest_sha256(prepared.skills_dirs),
-                learning_active=prepared.learning_active,
-            )
         except BaseException:
-            try:
-                cleanup_browser_secret_files(runtime_dir, prepared)
-            finally:
-                if testcase_host is not None:
-                    # The cancellation-shielded owner revokes this run alone and
-                    # preserves the setup/cancellation error as the caller outcome.
-                    await _revoke_after_failure(
-                        testcase_host.run_id, async_session_factory,
-                    )
+            cleanup_browser_secret_files(runtime_dir, prepared)
             raise
+
         texts: list[str] = []
         thinkings: list[str] = []
         tool_calls: list[tuple[str, dict]] = []
         final_text = ""
-        errors: list[str] = []
-        dsh_terminal_reason: Optional[dict] = None
+        error_msg: Optional[str] = None
 
         logger.info(
             "[dsh-driver:%s] thread=%s session=%s project=%s user=%s task=%s...",
@@ -897,23 +472,12 @@ def _make_runner_node(
 
         _emit("turn_start", {"session_id": session_id, "user_text_preview": user_text[:120]})
 
-        capture_outcome = "completed"
-        capture_error: Optional[str] = None
+        from deeptutor.testlab_backend.agents.web_mcp.shared_browser import shared_browser_lock
         try:
-            from deeptutor.testlab_backend.agents.web_mcp.shared_browser import shared_browser_lock
             async with shared_browser_lock(context):
                 async for ev in executor.stream_chat(user_text, session_id=session_id, extra_env=extra_env):
-                    capture.observe(ev)
-                    if ev.type == "status" and ev.raw.get("phase") == "turn_start":
-                        dsh_terminal_reason = None
-                    elif ev.type == "status" and ev.raw.get("phase") == "turn_end":
-                        dsh_terminal_reason = (
-                            dict(ev.raw["reason"]) if isinstance(ev.raw.get("reason"), dict) else None
-                        )
-                    elif ev.type == "final" and isinstance(ev.raw.get("reason"), dict):
-                        dsh_terminal_reason = dict(ev.raw["reason"])
-                    if ev.type == "session":
-                        _save_session_id(slug, thread_id, ev.session_id, ev.raw.get("cwd"))
+                    if ev.session_id:
+                        _save_session_id(slug, thread_id, ev.session_id)
                     if ev.type == "text" and ev.text:
                         texts.append(ev.text)
                         _emit("text", {"text": ev.text[:400]})
@@ -940,88 +504,11 @@ def _make_runner_node(
                     elif ev.type == "diagnostic":
                         _emit("diagnostic", {"text": ev.text or ""})
                     elif ev.type == "error":
-                        message = ev.error or "unknown"
-                        errors.append(message)
-                        _emit("error", {"error": message})
-            error_msg = "\n".join(errors) if errors else None
-            if error_msg:
-                capture_outcome = "error"
-                capture_error = error_msg
-        except asyncio.CancelledError:
-            capture_outcome = "cancelled"
-            raise
-        except Exception as exc:
-            capture_outcome = "error"
-            capture_error = str(exc)
-            raise
+                        error_msg = ev.error or "unknown"
+                        _emit("error", {"error": error_msg})
         finally:
-            # Grant revocation and secret deletion are independent ordinary
-            # failures, so one failure cannot skip the other. Capture evidence
-            # is always attempted last, even if business streaming failed.
-            # Track cleanup cancellation separately and finish the remaining
-            # best-effort stages. Existing stream errors still take precedence.
-            cleanup_cancelled = False
-            capture_finish_cancelled = False
-            if testcase_host is not None:
-                try:
-                    await revoke_testcase_host_run(
-                        testcase_host, session_factory=async_session_factory,
-                    )
-                except asyncio.CancelledError:
-                    cleanup_cancelled = True
-                    logger.warning("[dsh-driver:%s] Host grant cleanup cancelled", slug)
-                except Exception as error:
-                    capture_outcome = "error"
-                    failure = f"testcase Host grant revoke failed: {type(error).__name__}"
-                    capture_error = "; ".join(part for part in (capture_error, failure) if part)
-                    errors.append(failure)
-                    logger.exception("[dsh-driver:%s] Host grant revoke failed", slug)
-            try:
-                cleanup_browser_secret_files(runtime_dir, prepared)
-            except asyncio.CancelledError:
-                cleanup_cancelled = True
-                logger.warning("[dsh-driver:%s] Browser secret cleanup cancelled", slug)
-            except Exception:
-                logger.exception("[dsh-driver:%s] Browser secret cleanup failed", slug)
-            capture_finish = asyncio.create_task(finish_dsh_capture(
-                capture, session_id=_get_session_id(slug, thread_id) or "",
-                outcome=capture_outcome, error=capture_error,
-                user_input=user_text, final_text=final_text or "\n".join(texts),
-                tool_calls=[{"name": name, **raw} for name, raw in tool_calls],
-            ))
-            while not capture_finish.done():
-                try:
-                    await asyncio.shield(capture_finish)
-                except asyncio.CancelledError:
-                    if capture_finish.done():
-                        # A failed/cancelled child also releases its shielded
-                        # waiter. Inspect that terminal result below rather
-                        # than misclassifying it as external cancellation.
-                        break
-                    capture_finish_cancelled = True
-                    logger.warning(
-                        "[dsh-driver:%s] Capture finish wait cancelled", slug,
-                    )
-                except Exception:
-                    # The independent task owns the final result and its one
-                    # diagnostic record, including a user's cancellation and
-                    # a later ordinary finish failure.
-                    break
-            if capture_finish.done():
-                try:
-                    capture_finish.result()
-                except asyncio.CancelledError:
-                    capture_finish_cancelled = True
-                    logger.warning(
-                        "[dsh-driver:%s] Capture finish cancelled", slug, exc_info=True,
-                    )
-                except Exception:
-                    logger.exception("[dsh-driver:%s] Capture finish failed", slug)
-            if capture_outcome == "cancelled" or (
-                (cleanup_cancelled or capture_finish_cancelled)
-                and capture_outcome == "completed"
-            ):
-                raise asyncio.CancelledError()
+            # stream_chat 已回收本次 MCP 子进程；只删除当前代次的私有文件。
+            cleanup_browser_secret_files(runtime_dir, prepared)
 
         _emit("turn_end", {
             "session_id": _get_session_id(slug, thread_id),
@@ -1037,7 +524,7 @@ def _make_runner_node(
         )
 
         body = final_text or "\n".join(texts) or "(dsh 未产生文本输出)"
-        if error_msg:
+        if error_msg and not final_text:
             body = f"dsh 执行错误: {error_msg}\n\n" + body
 
         meta = {
@@ -1049,8 +536,6 @@ def _make_runner_node(
             ],
             "dsh_thinking_segments": len(thinkings),
             "dsh_error": error_msg,
-            "dsh_terminal_reason": dsh_terminal_reason,
-            "execution_id": prepared.execution_id,
             "agent_slug": slug,
         }
 
@@ -1063,11 +548,9 @@ def _make_runner_node(
     return _dsh_runner_node
 
 
-def _build_pregel(
-    slug: str, run_control: Optional[DshRunControl] = None,
-) -> Pregel:
+def _build_pregel(slug: str) -> Pregel:
     builder: StateGraph = StateGraph(MessagesState)
-    builder.add_node("dsh_runner", _make_runner_node(slug, run_control=run_control))
+    builder.add_node("dsh_runner", _make_runner_node(slug))
     builder.add_edge(START, "dsh_runner")
     builder.add_edge("dsh_runner", END)
     return builder.compile()
@@ -1075,10 +558,8 @@ def _build_pregel(
 
 # ===================================================================== 公共工厂
 
-def make_dsh_agent_for(
-    slug: str, run_control: Optional[DshRunControl] = None,
-):
-    """生成一个 asynccontextmanager graph 工厂；评测控制仅由可信调用方传入。
+def make_dsh_agent_for(slug: str):
+    """生成一个 asynccontextmanager graph 工厂,对齐 make_agent 的 Pregel 接口.
 
     用法:
       agent = make_dsh_agent_for("api_agent")  # 在 api/agent.py 尾部按 env switch
@@ -1086,7 +567,7 @@ def make_dsh_agent_for(
 
     @asynccontextmanager
     async def _make() -> AsyncIterator[Pregel]:
-        pregel = _build_pregel(slug, run_control=run_control)
+        pregel = _build_pregel(slug)
         logger.info("[dsh-driver:%s] %s in dsh runtime mode", slug, slug)
         try:
             yield pregel

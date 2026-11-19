@@ -53,34 +53,25 @@ def is_headful_run(slug: str, config: dict[str, Any] | None) -> bool:
     return slug == "web_agent" and execution_config(config).get(WEB_EXECUTION_MODE) == VISIBLE_BROWSER_MODE
 
 
-async def ensure_headful_prerequisites(
-    slug: str, config: dict[str, Any] | None, *, probe: bool = True,
-) -> None:
-    """Preflight creates no Chrome; the real lease establishes and verifies it."""
+async def ensure_headful_prerequisites(slug: str, config: dict[str, Any] | None) -> None:
+    """可见模式在 run 启动时失败关闭；绝不静默退回共享无头工具池。"""
     if not is_headful_run(slug, config):
-        return
-    from fastapi import HTTPException
-    from deeptutor.testlab_backend.agents.tools.mcp_plugins import get_bound_mcp_servers
-    headful_browser_servers(await get_bound_mcp_servers(slug))
-    if not probe:
-        from deeptutor.testlab_backend.api.v2.bsk_daemon import read_browserskill_status
-        status = await read_browserskill_status()
-        if not status.alive or status.status_error:
-            raise HTTPException(503, status.message or "BrowserSkill daemon 不可用")
         return
     import asyncio
     from deeptutor.testlab_backend.agents.web_mcp.shared_browser import (
         BSK_INSTANCE_ENV, browser_allocation, probe_managed_chrome,
     )
     from deeptutor.testlab_backend.api.v2.bsk_daemon import require_browserskill_ready
-    status = await require_browserskill_ready(wait_timeout=20.0)
-    await asyncio.to_thread(probe_managed_chrome)
     allocation = browser_allocation()
     expected_instance = allocation[BSK_INSTANCE_ENV]
+    status = await require_browserskill_ready()
+    await asyncio.to_thread(probe_managed_chrome)
     matches = [item for item in status.browsers
                if not item.unresponsive and item.instance_id == expected_instance]
     if len(matches) != 1:
         raise RuntimeError("BrowserSkill 扩展不属于共享测试 Chrome 的专用 profile，拒绝换用其他浏览器")
+    from deeptutor.testlab_backend.agents.tools.mcp_plugins import get_bound_mcp_servers
+    headful_browser_servers(await get_bound_mcp_servers(slug))
 
 
 class HeadfulRunGraph(__import__("langgraph.pregel", fromlist=["Pregel"]).Pregel):

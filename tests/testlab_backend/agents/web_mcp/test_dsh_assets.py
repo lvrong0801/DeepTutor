@@ -12,7 +12,6 @@ from langchain_core.messages import HumanMessage
 from deeptutor.testlab_backend.agents.web_mcp import dsh_assets as assets_module
 from deeptutor.testlab_backend.agents.web_mcp.dsh_assets import (
     DshAgentAssets,
-    DshRunControl,
     build_runtime_env_for_assets,
     prepare_runtime_config,
     render_patch_yml_for_assets,
@@ -50,16 +49,6 @@ def write_skill(group, name):
     (directory / "references" / "detail.md").write_text("nested reference", encoding="utf-8")
 
 
-@pytest.fixture(autouse=True)
-def _disable_learning_for_unrelated_tests(monkeypatch):
-    """旧运行装配测试不依赖本机学习策略或创建实际学习记录。"""
-    from deeptutor.testlab_backend.services import skill_evolution_service
-
-    monkeypatch.setattr(
-        skill_evolution_service, "learning_enabled", AsyncMock(return_value=False),
-    )
-
-
 def _windows_user_sid_has_explicit_grant(path):
 
     sid = assets_module._current_windows_sid()
@@ -67,97 +56,6 @@ def _windows_user_sid_has_explicit_grant(path):
     return any(entry_sid == sid and not inherited
                and mask & 0x120116 == 0x120116
                for entry_sid, inherited, mask in aces)
-
-
-@pytest.mark.asyncio
-async def test_web_reuse_repair_and_rebuild_contract_reaches_runtime_assets(tmp_path, monkeypatch):
-    """Runtime Web assets route review, verified repair and explicit rebuild independently."""
-    from dataclasses import replace
-    from inspect import cleandoc
-
-    from deeptutor.testlab_backend.agents.web_mcp import dsh_driver_graph as driver
-    from deeptutor.testlab_backend.agents.web_mcp.tools.test_artifacts_tools import (
-        _script_conflict,
-        save_web_test_script,
-    )
-
-    description = save_web_test_script.description
-    assert description == cleandoc(save_web_test_script.coroutine.__doc__)
-    for expected in ("整套重建", "局部修复", "最新稿", "expected_version"):
-        assert expected in description
-    conflict = _script_conflict("current-version")
-    assert conflict["code"] == "script_version_conflict"
-    assert conflict["current_version"] == "current-version"
-    assert conflict["success"] is False
-    for expected in ("整套重建", "局部修复", "最新稿", "新的 content_version"):
-        assert expected in conflict["hint"]
-
-    monkeypatch.setattr(assets_module, "RUNTIME_ROOT", tmp_path / "runtime")
-    monkeypatch.setattr(driver, "_WEB_AGENT_ASSETS", None)
-    assets = driver._get_web_agent_assets()
-    assets = replace(assets, memory_ws_root=None)
-    prepared = await prepare_runtime_config(assets, False, thread_id="rebuild-contract")
-    await render_patch_yml_for_assets(
-        assets, "rebuild-contract", prepared=prepared,
-    )
-    prompt = (prepared.execution_root / "agent_prompt.txt").read_text(encoding="utf-8")
-    skills = prepared.skills_dirs[0]
-    orchestrator = (skills / "orchestrator" / "SKILL.md").read_text(encoding="utf-8")
-    generator = (skills / "generator" / "SKILL.md").read_text(encoding="utf-8")
-    healer = (skills / "healer" / "SKILL.md").read_text(encoding="utf-8")
-
-    for content in (prompt, orchestrator, generator, healer):
-        assert "再次探索" in content or "重新探索" in content
-        assert "整套重建" in content
-        assert "find_web_test" in content
-        assert "expected_version" in content
-        assert "不调用" in content or "不重存" in content or "不进入" in content
-    assert "用户只说“重新探索/复核页面/继续”时" in orchestrator
-    assert "结果通过即复用完成" in orchestrator
-    assert "save_web_test_plan/save_web_test_cases/save_web_test_script" in orchestrator
-    assert "执行通过即复用完成" in prompt
-    assert "不能以“页面看起来没变”代替真实执行通过" in prompt
-    assert "没有明确新增/变更需求时" in orchestrator
-
-    for content in (prompt, orchestrator, healer):
-        assert "最小" in content or "只改" in content or "局部" in content
-        assert "ARIA" in content and "变化" in content
-        assert "fixture/helper" in content
-        assert "web_test_id" in content and ("复跑" in content or "重跑" in content)
-        assert "环境" in content and "凭证" in content and "业务" in content
-    assert "新建脚本不需要 expected_version" in prompt
-    executor = (skills / "executor" / "SKILL.md").read_text(encoding="utf-8")
-    prerequisite = (skills / "prerequisite" / "SKILL.md").read_text(encoding="utf-8")
-    for content in (prompt, orchestrator, executor, prerequisite):
-        assert "list_webtest_suite_cases" in content
-        assert "case_name" in content
-        assert "整套" in content and "唯一" in content
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import _load_dsh_rows
-    patch_rows = _load_dsh_rows(prepared.execution_root / "cordis.patch.yml")
-    row_ids = {row.get("id") for row in patch_rows if isinstance(row, dict)}
-    assert "goal-round-driver" in row_ids
-    assert {"goal", "tool-goal", "command-goal"} not in row_ids
-    assert any(row.get("id") == "goal-round-driver" and row.get("disabled") is True for row in patch_rows)
-    from deeptutor.testlab_backend.agents.web_mcp.tool_registry import (
-        EXECUTION_TOOLS, get_local_tools, list_webtest_suite_cases,
-    )
-    assert list_webtest_suite_cases in EXECUTION_TOOLS
-    assert sum(tool.name == "list_webtest_suite_cases" for tool in get_local_tools()) == 1
-
-    for content in (prompt, generator, healer):
-        assert "重新探索并整套重建" in content
-    for content in (prompt, generator):
-        assert "download_web_script" in content
-        assert "完整用例集" in content
-    assert "用户要求“重新探索/重新生成/覆盖旧脚本”时" not in prompt
-    assert "默认整份替换" not in prompt
-    assert "保存步骤（3、5、7）是强制性的" not in prompt
-    assert "整份替换当前完整计划、用例集与脚本" in generator
-    assert "单独的“重新探索/复核页面/继续”不满足此条件" in generator
-    assert "确证" in healer and "最小必要局部修复" in healer
-    for content in (prompt, generator):
-        assert "不得直接清空" in content or "清空目录" in content
-        assert "历史运行/报告" in content
 
 
 def test_repo_root_resolves_real_vendor_and_business_bridge():
@@ -192,8 +90,7 @@ async def test_platform_stdio_loads_venv_and_calls_readonly_health(tmp_path, mon
             assert initialized.serverInfo.name == "testlab_platform"
             tools = await asyncio.wait_for(session.list_tools(), timeout=35)
             assert {tool.name for tool in tools.tools} == {
-                "edit_file", "testlab_platform_health", "code_read_file",
-                "code_edit_file", "code_create_file", "code_edit_scope",
+                "edit_file", "testlab_platform_health",
             }
             result = await asyncio.wait_for(
                 session.call_tool("testlab_platform_health", {}), timeout=35,
@@ -336,11 +233,7 @@ console.log(JSON.stringify(results));
     assert payload["testlab_platform"]["health"]["success"] is True
     assert payload["testlab_biz"]["server"] == "testlab_biz"
     assert payload["testlab_biz"]["health"]["ok"] is True
-    # The count follows the one Web registry, with its health probe accounted
-    # for, rather than becoming stale whenever a permitted tool is added.
-    from deeptutor.testlab_backend.agents.web_mcp.tool_registry import get_local_tools
-    assert payload["testlab_biz"]["toolCount"] == len(get_local_tools()) + 1
-    assert "clear_web_sub_function_artifacts" in payload["testlab_biz"]["health"]["tools"]
+    assert payload["testlab_biz"]["toolCount"] == 29
 
 
 @pytest.mark.asyncio
@@ -357,12 +250,6 @@ async def test_prepared_runtime_is_single_source_for_servers_env_and_skills(tmp_
     prepared = await prepare_runtime_config(assets, False, context, "test-runtime-id")
     environment = await build_runtime_env_for_assets(assets, "test-runtime-id", runtime_context=context, prepared=prepared)
     rendered = await render_patch_yml_for_assets(assets, "test-runtime-id", runtime_context=context, prepared=prepared)
-    execution_root = runtime / "test-runtime-id" / "executions" / prepared.execution_id
-    assert UUID(prepared.execution_id).version == 4
-    assert prepared.execution_root == execution_root
-    assert rendered.parent == execution_root
-    assert (execution_root / "mcp-env.cjs").is_file()
-    assert Path(prepared.env["TESTLAB_DSH_MCP_BINDING_DIR"]).is_relative_to(execution_root)
     assert [server["name"] for server in prepared.servers] == ["testlab_platform", "testlab_biz"]
     assert assets.extra_mcp_servers == []
     assert len(prepared.skills_dirs) == 1
@@ -378,11 +265,8 @@ async def test_prepared_runtime_is_single_source_for_servers_env_and_skills(tmp_
     patch_text = rendered.read_text(encoding="utf-8")
     assert patch_text.count("serverName: testlab_biz") == 1
     assert patch_text.count("serverName: testlab_platform") == 1
-    assert "PR-1" in (execution_root / "agent_prompt.txt").read_text(encoding="utf-8")
-    assert prepared.skills_dirs[0] == execution_root / "skill_mirrors" / "web_agent" / "0-skills"
-    assert prepared.skills_dirs[0].name == "0-skills"
-    assert patch[0]["config"]["personaPrefixFile"] == (execution_root / "agent_prompt.txt").as_posix()
-    assert next(row for row in patch if row.get("id") == "sandbox-policy")["config"]["workspaceRoot"] == execution_root.as_posix()
+    assert "PR-1" in (runtime / "test-runtime-id" / "agent_prompt.txt").read_text(encoding="utf-8")
+    assert prepared.skills_dirs[0].name == "skills"
     assert environment["TESTLAB_PROJECT_IDENTIFIER"] == "PR-1"
     assert environment["TESTLAB_PROJECT_ID"] == ""
     child_env = prepared.servers[1]["_runtime_env"]
@@ -404,218 +288,6 @@ async def test_prepared_runtime_is_single_source_for_servers_env_and_skills(tmp_
         assert next(
             item for item in patch if item.get("id") == plug_id
         )["disabled"] is True, f"{plug_id} 必须 disabled"
-
-
-@pytest.mark.asyncio
-async def test_execution_artifacts_isolate_live_baseline_and_candidate(tmp_path, monkeypatch):
-    runtime = tmp_path / "runtime"
-    monkeypatch.setattr(assets_module, "RUNTIME_ROOT", runtime)
-
-    def make_skill_variant(root, text):
-        group = root / "live-skills"
-        group.mkdir(parents=True)
-        write_skill(group, "planner")
-        (group / "planner" / "SKILL.md").write_text(text, encoding="utf-8")
-
-    live_root = tmp_path / "live"
-    baseline_root = tmp_path / "baseline"
-    candidate_root = tmp_path / "candidate"
-    make_skill_variant(live_root, "live-skill")
-    make_skill_variant(baseline_root, "baseline-skill")
-    make_skill_variant(candidate_root, "candidate-skill")
-    assets = make_assets(
-        tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False,
-        memory_ws_root=None, skills_dirs=[live_root / "live-skills"],
-    )
-    thread_id = "shared-thread"
-    live = await prepare_runtime_config(assets, False, thread_id=thread_id)
-    live_marker = live.skills_dirs[0] / "still-in-use.txt"
-    live_marker.write_text("do not clean a sibling execution", encoding="utf-8")
-    controls = [
-        DshRunControl(
-            origin="evaluation", skill_variant="baseline", learning_enabled=False,
-            skills_snapshot_root=baseline_root,
-        ),
-        DshRunControl(
-            origin="evaluation", skill_variant="candidate", learning_enabled=False,
-            skills_snapshot_root=candidate_root,
-        ),
-    ]
-    baseline, candidate = await asyncio.gather(*(
-        prepare_runtime_config(
-            assets, False, thread_id=thread_id, run_control=control,
-        )
-        for control in controls
-    ))
-    assert live_marker.is_file()
-    prepared_runs = (live, baseline, candidate)
-    patches = await asyncio.gather(*(
-        render_patch_yml_for_assets(assets, thread_id, prepared=prepared)
-        for prepared in prepared_runs
-    ))
-
-    assert len({prepared.execution_id for prepared in prepared_runs}) == 3
-    for prepared, patch_path, expected_skill in zip(
-        prepared_runs, patches, ("live-skill", "baseline-skill", "candidate-skill")
-    ):
-        assert UUID(prepared.execution_id).version == 4
-        assert prepared.execution_root == (
-            runtime / thread_id / "executions" / prepared.execution_id
-        )
-        assert patch_path.parent == prepared.execution_root
-        assert (prepared.execution_root / "agent_prompt.txt").is_file()
-        assert (prepared.execution_root / "mcp-env.cjs").is_file()
-        assert Path(prepared.env["TESTLAB_DSH_MCP_BINDING_DIR"]).is_relative_to(
-            prepared.execution_root
-        )
-        assert prepared.skills_dirs[0] == (
-            prepared.execution_root / "skill_mirrors" / "web_agent" / "0-live-skills"
-        )
-        assert (prepared.skills_dirs[0] / "planner" / "SKILL.md").read_text(
-            encoding="utf-8"
-        ) == expected_skill
-    assert assets_module.LEARNING_LOOP_RULE not in (
-        live.execution_root / "agent_prompt.txt"
-    ).read_text(encoding="utf-8")
-    for evaluation in (baseline, candidate):
-        prompt = (evaluation.execution_root / "agent_prompt.txt").read_text(encoding="utf-8")
-        assert assets_module.LEARNING_LOOP_RULE not in prompt
-        assert assets_module.SELF_EVOLUTION_RULE not in prompt
-        assert evaluation.control.origin == "evaluation"
-        assert evaluation.control.learning_enabled is False
-
-    candidate_marker = candidate.skills_dirs[0] / "candidate-still-in-use.txt"
-    candidate_marker.write_text("keep", encoding="utf-8")
-    assets_module._enabled_skills_dirs(assets, live.execution_root)
-    assert not live_marker.exists()
-    assert candidate_marker.is_file()
-    assert assets.skills_dirs == [live_root / "live-skills"]
-
-
-@pytest.mark.asyncio
-async def test_learning_run_attaches_private_meta_skill_and_scoped_mcp(tmp_path, monkeypatch):
-    from deeptutor.testlab_backend.services import skill_evolution_service
-
-    monkeypatch.setattr(assets_module, "RUNTIME_ROOT", tmp_path / "runtime")
-    policy = AsyncMock(return_value=True)
-    monkeypatch.setattr(skill_evolution_service, "learning_enabled", policy)
-    root = tmp_path / "skills"
-    root.mkdir()
-    write_skill(root, "planner")
-    assets = make_assets(
-        tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False, memory_ws_root=None,
-    )
-    original_sources = list(assets.skills_dirs)
-    original_meta = (assets_module.SKILL_EVOLVER_SOURCE / "skill-evolver" / "SKILL.md").read_bytes()
-    prepared = await prepare_runtime_config(assets, False, thread_id="learning-runner")
-    rendered = await render_patch_yml_for_assets(
-        assets, "learning-runner", prepared=prepared,
-    )
-
-    assert prepared.learning_active is True
-    policy.assert_awaited_once_with("web_agent")
-    assert assets.skills_dirs == original_sources
-    assert (assets_module.SKILL_EVOLVER_SOURCE / "skill-evolver" / "SKILL.md").read_bytes() == original_meta
-    assert len(prepared.skills_dirs) == 2
-    meta_dir = prepared.skills_dirs[-1]
-    assert meta_dir == prepared.execution_root / "skill_mirrors" / "web_agent" / "1-skills"
-    assert (meta_dir / "skill-evolver" / "SKILL.md").is_file()
-    assert (meta_dir / "skill-evolver" / "SKILL.md").read_bytes() == original_meta
-    server = next(server for server in prepared.servers if server["name"] == "skill_evolver")
-    assert (server["command"], server["args"]) == assets_module._tool_bridge_command([
-        str(assets_module.SKILL_EVOLVER_TOOL_BRIDGE),
-    ])
-    assert server["transport"] == "stdio"
-    assert {
-        key: server["_runtime_env"][key]
-        for key in (
-            "TESTLAB_EVOLUTION_AGENT", "TESTLAB_EVOLUTION_GROUP",
-            "TESTLAB_EVOLUTION_EXECUTION_ID",
-        )
-    } == {
-        "TESTLAB_EVOLUTION_AGENT": "web_agent",
-        "TESTLAB_EVOLUTION_GROUP": "web_mcp",
-        "TESTLAB_EVOLUTION_EXECUTION_ID": prepared.execution_id,
-    }
-    patch_text = rendered.read_text(encoding="utf-8")
-    assert "mcp-skill_evolver" in patch_text
-    assert meta_dir.as_posix() in patch_text
-    assert assets_module.SKILL_EVOLVER_SOURCE.as_posix() not in patch_text
-    prompt = (prepared.execution_root / "agent_prompt.txt").read_text(encoding="utf-8")
-    assert "mcp__skill_evolver__stage_skill_proposal" in prompt
-    assert "禁止直接修改 live" in prompt
-    assert "用 `edit_file` 更新对应 `/skills/*/SKILL.md`" not in prompt
-    assert assets_module.SELF_EVOLUTION_RULE in prompt
-    assert patch_text.count("customSkillDirs:") == 1
-    with pytest.raises(ValueError, match="未知 Agent"):
-        assets_module._skill_evolver_server("unknown_agent", prepared.execution_id)
-    # 同一 execution 的源内容变更只影响后续镜像，不影响当前私有副本。
-    private_copy = meta_dir / "skill-evolver" / "SKILL.md"
-    assert private_copy != assets_module.SKILL_EVOLVER_SOURCE / "skill-evolver" / "SKILL.md"
-
-
-@pytest.mark.asyncio
-async def test_eval_variant_has_no_meta_skill_or_scoped_mcp(tmp_path, monkeypatch):
-    from deeptutor.testlab_backend.services import skill_evolution_service
-
-    monkeypatch.setattr(assets_module, "RUNTIME_ROOT", tmp_path / "runtime")
-    policy = AsyncMock(side_effect=AssertionError("evaluation 不应读取学习策略"))
-    monkeypatch.setattr(skill_evolution_service, "learning_enabled", policy)
-    snapshot = tmp_path / "candidate" / "skills"
-    snapshot.mkdir(parents=True)
-    write_skill(snapshot, "planner")
-    capability_lookup = AsyncMock(side_effect=AssertionError("无业务工具回放不得解析 CLI 能力"))
-    monkeypatch.setattr(assets_module, "resolve_capability_view", capability_lookup)
-    assets = make_assets(
-        tmp_path, biz_mcp_url="http://127.0.0.1:8007/mcp", inherit_mcp_bindings=False,
-        enable_playwright_mcp=True, shared_cli_apps=True,
-        memory_ws_root=None, skills_dirs=[snapshot],
-        extra_mcp_servers=[{
-            "name": "external_fixture", "url": "http://127.0.0.1:65535/mcp",
-        }],
-    )
-    control = DshRunControl(
-        origin="evaluation", skill_variant="candidate", learning_enabled=True,
-        use_business_tools=False, skills_snapshot_root=tmp_path / "candidate",
-    )
-    prepared = await prepare_runtime_config(
-        assets, False, thread_id="eval", run_control=control,
-    )
-    rendered = await render_patch_yml_for_assets(assets, "eval", prepared=prepared)
-    assert prepared.learning_active is False
-    assert len(prepared.skills_dirs) == 1
-    assert assets_module._list_skill_names(prepared.skills_dirs) == ["planner"]
-    assert prepared.servers == []
-    assert {server["name"] for server in prepared.servers}.isdisjoint({
-        "testlab_biz", "playwright", "external_fixture", "skill_evolver", "testlab_platform",
-    })
-    assert not any(server["name"].startswith("cli_") for server in prepared.servers)
-    assert "mcp-skill_evolver" not in rendered.read_text(encoding="utf-8")
-    assert "mcp-testlab_biz" not in rendered.read_text(encoding="utf-8")
-    assert "mcp-external_fixture" not in rendered.read_text(encoding="utf-8")
-    policy.assert_not_awaited()
-    capability_lookup.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_learning_policy_failure_degrades_without_meta_or_capture(tmp_path, monkeypatch, caplog):
-    from deeptutor.testlab_backend.services import skill_evolution_service
-
-    monkeypatch.setattr(assets_module, "RUNTIME_ROOT", tmp_path / "runtime")
-    monkeypatch.setattr(
-        skill_evolution_service, "learning_enabled",
-        AsyncMock(side_effect=RuntimeError("synthetic policy database failure")),
-    )
-    assets = make_assets(
-        tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False, memory_ws_root=None,
-    )
-    with caplog.at_level("WARNING", logger=assets_module.__name__):
-        prepared = await prepare_runtime_config(assets, False, thread_id="policy-down")
-    assert prepared.learning_active is False
-    assert len(prepared.skills_dirs) == 0
-    assert not any(server["name"] == "skill_evolver" for server in prepared.servers)
-    assert "学习策略读取失败" in caplog.text
-    assert "synthetic policy database failure" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -679,7 +351,7 @@ async def test_stdio_env_is_isolated_per_server_without_parent_secrets(tmp_path,
     node = shutil.which("node")
     assert node, "真实 Node 预加载脚本验证需要运行时已有的 Node"
     for server_name, expected_agent, expected_project in (
-        ("testlab_platform", "web_agent", ""),
+        ("testlab_platform", "", ""),
         ("testlab_biz", "web_agent", "PR-1"),
     ):
         env = {
@@ -881,33 +553,34 @@ async def test_browser_secret_file_is_run_owned_and_uses_native_aliases(tmp_path
     assets = make_assets(
         tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False,
         extra_mcp_servers=[{
-            "name": "browserskill", "transport": "stdio", "command": "bsk", "args": ["mcp"],
+            "name": "playwright", "transport": "stdio", "command": "fixture", "args": [],
             "_runtime_env": {"PLAYWRIGHT_BROWSER": "chromium"},
         }],
     )
     context = {"project_identifier": "PR-1", "browser_auth_dataset": "fixture-accounts",
                "browser_auth_row": "1"}
     prepared = await prepare_runtime_config(assets, False, context, "safe-thread")
-    bsk = next(server for server in prepared.servers if server["name"] == "browserskill")
-    assert bsk["_runtime_env"].keys() == {"PLAYWRIGHT_BROWSER", "PLAYWRIGHT_MCP_SECRETS_FILE"}
+    playwright = next(server for server in prepared.servers if server["name"] == "playwright")
+    assert set(assets_module._BROWSER_UNSAFE_TOOLS) <= set(playwright["disabled_tools"])
+    assert playwright["_runtime_env"].keys() == {"PLAYWRIGHT_BROWSER", "PLAYWRIGHT_MCP_SECRETS_FILE"}
     assert original not in json.dumps(prepared.env)
-    assert original not in (bsk["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"])
+    assert original not in (playwright["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"])
     path = assets_module.browser_secret_file_for_cleanup(
         assets_module.RUNTIME_ROOT / "safe-thread",
         prepared.__dict__[assets_module._BROWSER_PRIVATE_GENERATION],
-        bsk["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"],
+        playwright["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"],
     )
     assert path.is_file()
     parsed = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         name, value = line.split("=", 1)
         parsed[name] = json.loads(value)
-    assert parsed == {"TESTLAB_DATA_USERNAME": "fixture-user", "TESTLAB_DATA_PASSWORD": original}
+    assert parsed == {"TESTLAB_DATA_PASSWORD": original}
     assert "not-selected" not in path.read_text(encoding="utf-8")
     assert "TESTLAB_DATA_PASSWORD" not in prepared.env
-    assert assets_module._mcp_entry(bsk)["insert"][0]["config"]["env"] == {
-        "PLAYWRIGHT_BROWSER": "__testlabEnv('browserskill', 'PLAYWRIGHT_BROWSER')",
-        "PLAYWRIGHT_MCP_SECRETS_FILE": "__testlabEnv('browserskill', 'PLAYWRIGHT_MCP_SECRETS_FILE')",
+    assert assets_module._mcp_entry(playwright)["insert"][0]["config"]["env"] == {
+        "PLAYWRIGHT_BROWSER": "__testlabEnv('playwright', 'PLAYWRIGHT_BROWSER')",
+        "PLAYWRIGHT_MCP_SECRETS_FILE": "__testlabEnv('playwright', 'PLAYWRIGHT_MCP_SECRETS_FILE')",
     }
     if os.name == "nt":
         assert assets_module._windows_secret_acl_principals(path)
@@ -941,7 +614,7 @@ async def test_browser_secret_is_removed_when_any_run_phase_fails(tmp_path, monk
     marker = runtime / "safe-thread" / "preserve-evidence.json"
     marker.write_text("keep", encoding="utf-8")
     prepared = assets_module.PreparedRuntime([{
-        "name": "browserskill", "transport": "stdio", "command": "bsk", "args": ["mcp"],
+        "name": "playwright", "transport": "stdio", "command": "fixture",
         "_runtime_env": {"PLAYWRIGHT_MCP_SECRETS_FILE": str(secret)},
     }], {})
     prepared.__dict__[assets_module._BROWSER_PRIVATE_GENERATION] = generation
@@ -986,11 +659,9 @@ async def test_browser_secret_is_removed_when_any_run_phase_fails(tmp_path, monk
 
     monkeypatch.setattr(driver, "cleanup_browser_secret_files", record_cleanup)
     config = {"configurable": {"thread_id": "safe-thread"}}
-    with pytest.raises((RuntimeError, asyncio.CancelledError, AssertionError)) as captured:
-        result = await driver._dsh_runner_node({"messages": [HumanMessage(content="go")]}, config)
-
+    with pytest.raises((RuntimeError, asyncio.CancelledError, AssertionError)):
+        await driver._dsh_runner_node({"messages": [HumanMessage(content="go")]}, config)
     assert cleanup_calls, "异常阶段必须经过运行专属凭据清理"
-
     if failure_phase != "prepare":
         assert any(call_instance is not None and call_instance.servers[0]["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"] == str(secret)
                    for _, call_instance in cleanup_calls), "清理必须获得本次运行注册的私有文件路径"
@@ -1014,8 +685,8 @@ async def test_prepare_removes_a_registered_browser_secret_after_later_failure(t
     original = make_assets(
         tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False,
         extra_mcp_servers=[{
-            "name": "browserskill", "transport": "stdio", "command": "bsk", "args": ["mcp"],
-        }, {"name": "browserskill", "transport": "stdio", "command": "duplicate", "args": ["mcp"]}],
+            "name": "playwright", "transport": "stdio", "command": "fixture",
+        }, {"name": "playwright", "transport": "stdio", "command": "duplicate"}],
     )
     with pytest.raises(ValueError, match="重复"):
         await prepare_runtime_config(original, False, {
@@ -1045,16 +716,14 @@ async def test_browser_secret_cleanup_is_scoped_to_its_preparation_generation(tm
     monkeypatch.setattr(assets_module, "_browser_secret_bindings", binding)
     local_assets = make_assets(
         tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False, memory_ws_root=None,
-        extra_mcp_servers=[{"name": "browserskill", "transport": "stdio", "command": "bsk", "args": ["mcp"]}],
+        extra_mcp_servers=[{"name": "playwright", "transport": "stdio", "command": "fixture"}],
     )
     context = {"project_identifier": "PR-1", "browser_auth_dataset": "synthetic-dataset"}
     first = await prepare_runtime_config(local_assets, False, context, "safe-thread")
     second = await prepare_runtime_config(local_assets, False, context, "safe-thread")
     runtime_dir = assets_module.RUNTIME_ROOT / "safe-thread"
-    first_browser = next(server for server in first.servers if server["name"] == "browserskill")
-    second_browser = next(server for server in second.servers if server["name"] == "browserskill")
-    first_path = Path(first_browser["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"])
-    second_path = Path(second_browser["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"])
+    first_path = Path(first.servers[0]["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"])
+    second_path = Path(second.servers[0]["_runtime_env"]["PLAYWRIGHT_MCP_SECRETS_FILE"])
     assert first_path != second_path
     assets_module.cleanup_browser_secret_files(runtime_dir, first)
     assert not first_path.exists()
@@ -1097,7 +766,7 @@ async def test_browser_secret_write_failure_removes_only_new_private_file(tmp_pa
     monkeypatch.setattr(assets_module, "_browser_secret_bindings", fail_during_write)
     monkeypatch.setattr("uuid.uuid4", lambda: SimpleNamespace(hex="a" * 32))
     local_assets = make_assets(tmp_path, biz_mcp_url=None, inherit_mcp_bindings=False,
-        extra_mcp_servers=[{"name": "browserskill", "transport": "stdio", "command": "bsk", "args": ["mcp"]}])
+        extra_mcp_servers=[{"name": "playwright", "transport": "stdio", "command": "fixture"}])
     with pytest.raises(OSError, match="write failure"):
         await prepare_runtime_config(local_assets, False, {"project_identifier": "PR-1", "browser_auth_dataset": "synthetic"}, "safe-thread")
     path = assets_module.RUNTIME_ROOT / "safe-thread" / ".private" / ("a" * 32) / "playwright-secrets.env"
@@ -1407,60 +1076,8 @@ async def test_bsk_dynamic_registry_is_source_of_truth_without_static_duplicate(
     assert result.stdout == "0"
 
 
-def test_chat_frozen_skills_do_not_mix_live_or_duplicate_meta_skill(tmp_path, monkeypatch):
-    import json
-
-    from deeptutor.testlab_backend.agents.chat.agent import _chat_skills_section
-    from deeptutor.testlab_backend.agents.web_mcp import dsh_driver_generic as generic
-    from deeptutor.testlab_backend.services import skill_registry
-
-    live_base = tmp_path / "live-registry"
-    live_chat = live_base / "chat"
-    live_chat.mkdir(parents=True)
-    write_skill(live_chat, "live-only")
-    write_skill(live_chat, "skill-evolver")
-    monkeypatch.setattr(skill_registry, "_SKILLS_BASE", live_base)
-
-    # 无参数的 native chat 行为保持原样，包括不隐式跳过任何启用技能。
-    live_section = _chat_skills_section()
-    assert "live-only" in live_section
-    assert "skill-evolver" in live_section
-    assert "candidate-only" not in live_section
-
-    snapshot_chat = tmp_path / "candidate-bundle" / "chat"
-    snapshot_chat.mkdir(parents=True)
-    write_skill(snapshot_chat, "candidate-only")
-    write_skill(snapshot_chat, "skill-evolver")
-    write_skill(snapshot_chat, "frozen-disabled")
-    (snapshot_chat / ".skills-disabled.json").write_text(
-        json.dumps({"disabled": ["frozen-disabled"]}), encoding="utf-8"
-    )
-    frozen_section = _chat_skills_section(
-        snapshot_root=snapshot_chat, skip_names={"skill-evolver"},
-    )
-    assert "candidate-only" in frozen_section
-    assert "live-only" not in frozen_section
-    assert "skill-evolver" not in frozen_section
-    assert "frozen-disabled" not in frozen_section
-    assert _chat_skills_section(snapshot_root=tmp_path / "missing" / "chat") == ""
-
-    chat_assets = make_assets(tmp_path, agent_slug="chat_agent", skills_dirs=[])
-    loader = generic._scoped_prompt_loader(
-        chat_assets, {}, False,
-        DshRunControl(
-            origin="evaluation", skill_variant="candidate", learning_enabled=False,
-            skills_snapshot_root=tmp_path / "candidate-bundle",
-        ),
-    )
-    assert loader() == "original prompt\n\n" + frozen_section
-    with pytest.raises(ValueError, match="禁止回退 live"):
-        generic._scoped_prompt_loader(
-            chat_assets, {}, False, DshRunControl(skill_variant="candidate"),
-        )
-
-
 def test_current_live_prompt_is_source_for_generic_assets():
-    from deeptutor.testlab_backend.agents.web_mcp import profile as original
+    from deeptutor.testlab_backend.agents.web_mcp import agent as original
     from deeptutor.testlab_backend.agents.web_mcp import dsh_driver_generic as generic
 
     assets = generic._build_assets_for("web_agent")
@@ -1469,27 +1086,31 @@ def test_current_live_prompt_is_source_for_generic_assets():
         assets = generic._build_assets_for(slug)
         loader = generic._load_original_prompt(slug)
         assert loader() == __import__(
-            f"deeptutor.testlab_backend.agents.{module}.profile", fromlist=["SYSTEM_PROMPT"]
+            f"deeptutor.testlab_backend.agents.{module}.agent", fromlist=["SYSTEM_PROMPT"]
         ).SYSTEM_PROMPT
         assert "create_web" not in str(assets.skills_dirs) or slug == "web_agent"
 
 
 def test_named_scenario_workflow_is_ordered_and_requires_real_evidence():
-    from deeptutor.testlab_backend.agents.web_mcp.profile import SYSTEM_PROMPT as prompt
+    from deeptutor.testlab_backend.agents.web_mcp.agent import SYSTEM_PROMPT as prompt
 
     section = prompt.split("### 2️⃣ 按名称创建场景并生成测试", 1)[1].split("### 3️⃣", 1)[0]
     assert "这里的一个\"场景\"对应一个 **Web 子功能**" in section
     for phrase in (
         "查现状", "已有目标场景就复用", "test_data.precondition",
         "custom_config.precondition", "get_sub_function_details",
-        "mcp__browserskill__bsk_*", "save_web_test_plan",
+        "mcp__playwright__browser_snapshot", "save_web_test_plan",
         "save_web_test_cases", "Python + Playwright（Python API）+ pytest + Allure",
         "save_web_test_script", "run_webtest_suite", "get_web_sub_function_artifacts",
     ):
         assert phrase in section
     assert "不得编造、硬编码或输出超级管理员账号密码" in section
     for phrase in (
-        "不得接管其他 tab", "操作日常 Chrome",
+        "mcp__<实际 BrowserSkill 服务 slug>__bsk_session",
+        "mcp__<实际 BrowserSkill 服务 slug>__bsk_page",
+        "mcp__<实际 BrowserSkill 服务 slug>__bsk_inspect",
+        "mcp__<实际 BrowserSkill 服务 slug>__bsk_interact",
+        "两类浏览器工具的真实探索", "不得启动、重启或关闭日常 Chrome",
     ):
         assert phrase in section
     assert "BrowserSkill 尚未接入本 agent 工具目录" not in section
@@ -1506,12 +1127,12 @@ def test_generic_assets_use_live_prompts_and_original_capabilities():
     for slug, module in generic._ORIGINAL_MODULES.items():
         assets = generic.get_assets(slug)
         assert assets.base_prompt() == __import__(
-            f"deeptutor.testlab_backend.agents.{module}.profile", fromlist=["SYSTEM_PROMPT"]
+            f"deeptutor.testlab_backend.agents.{module}.agent", fromlist=["SYSTEM_PROMPT"]
         ).SYSTEM_PROMPT.strip()
         assert assets.prompt_base_file is None
         assert assets.inherit_mcp_bindings is True
         assert assets.enable_playwright_mcp is False
-        assert assets.enable_tool_guards is (slug == "web_agent")
+        assert assets.enable_tool_guards is True
         assert assets.shared_cli_apps is True
 
 
@@ -1526,26 +1147,13 @@ def test_session_mapping_is_scoped_by_agent_and_survives_process_cache(tmp_path,
     assert generic._get_session_id("web_agent", "thread-1") == "session-web"
     assert generic._get_session_id("api_agent", "thread-1") == "session-api"
     assert generic._get_session_id("perf_agent", "thread-1") is None
-    # Legacy ids are discoverable only from their existing capture event, not
-    # silently rebound to a different execution directory or another agent.
-    runtime = tmp_path / "data" / "dsh_runtime" / "legacy"
-    execution = runtime / "executions" / "11111111-1111-4111-8111-111111111111"
-    learning = execution / "learning"
-    learning.mkdir(parents=True)
-    (runtime / "session.json").write_text(
+    # 兼容原 Web 文件：只对 web_agent 读取，不向另一 agent 泄漏。
+    (tmp_path / "data" / "dsh_runtime" / "legacy").mkdir(parents=True)
+    (tmp_path / "data" / "dsh_runtime" / "legacy" / "session.json").write_text(
         '{"session_id":"legacy-web"}', encoding="utf-8"
     )
-    (learning / "events.jsonl").write_text(__import__("json").dumps({
-        "type": "session", "raw": {
-            "type": "session", "sessionId": "legacy-web", "cwd": str(execution),
-        },
-    }) + "\n", encoding="utf-8")
     assert generic._get_session_id("web_agent", "legacy") == "legacy-web"
-    assert generic._session_cwd("web_agent", "legacy") == execution
-    # api_agent uses its own mapping filename and must not inherit Web's legacy
-    # session id, even though the execution evidence is under the same thread.
     assert generic._get_session_id("api_agent", "legacy") is None
-    assert generic._session_cwd("api_agent", "legacy") != execution
     for invalid in ("../outside", "a/b", "", "a..b"):
         with pytest.raises(ValueError):
             generic._runtime_dir(invalid)
@@ -1597,7 +1205,6 @@ async def test_generic_runner_finishes_and_persists_same_agent_session(tmp_path,
     from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DshEvent
 
     monkeypatch.setattr(generic, "_REPO_ROOT", tmp_path)
-    monkeypatch.setattr(assets_module, "RUNTIME_ROOT", tmp_path / "runtime")
     monkeypatch.setattr(generic, "_ASSETS_REGISTRY", {})
     monkeypatch.setattr(generic, "_thread_to_session_by_slug", {})
     monkeypatch.setattr(generic, "resolve_bound_mcp_assets", AsyncMock(return_value=(make_assets(
@@ -1610,9 +1217,6 @@ async def test_generic_runner_finishes_and_persists_same_agent_session(tmp_path,
     class StubExecutor:
         def __init__(self, config):
             captured["config"] = config
-            captured.setdefault("session_cwds", []).append(config.cwd)
-            captured.setdefault("execution_roots", []).append(config.dsh_patch.parent)
-            self.config = config
             self.sensitive_values = ()
 
         def protect_browser_secrets(self, values):
@@ -1620,11 +1224,7 @@ async def test_generic_runner_finishes_and_persists_same_agent_session(tmp_path,
 
         async def stream_chat(self, text, session_id=None, extra_env=None):
             captured["session_id"] = session_id
-            captured["extra_env"] = extra_env
-            yield DshEvent(
-                type="session", session_id="session-api-1",
-                raw={"type": "session", "sessionId": "session-api-1", "cwd": str(self.config.cwd)},
-            )
+            yield DshEvent(type="session", session_id="session-api-1")
             yield DshEvent(type="final", text="done")
 
     monkeypatch.setattr(generic, "DshWebAgentExecutor", StubExecutor)
@@ -1635,132 +1235,9 @@ async def test_generic_runner_finishes_and_persists_same_agent_session(tmp_path,
     assert first["messages"][0].additional_kwargs["dsh_meta"]["dsh_session_id"] == "session-api-1"
     assert captured["config"].dsh_home == generic.dsh_session_home("api_agent")
     assert captured["config"].dsh_home != generic.dsh_session_home("web_agent")
-    session_cwd = captured["config"].cwd
-    assert session_cwd == generic._runtime_dir("thread-runner") / "sessions" / "api_agent"
-    execution_dir = captured["config"].dsh_patch.parent
-    assert UUID(execution_dir.name).version == 4
-    assert execution_dir.parent == assets_module.RUNTIME_ROOT / "thread-runner" / "executions"
-    assert captured["config"].dsh_patch.parent == execution_dir
-    assert captured["config"].preload_script == execution_dir / "mcp-env.cjs"
-    assert captured["extra_env"]["TESTLAB_THREAD_ID"] == "thread-runner"
-    assert (generic._runtime_dir("thread-runner") / "session-api_agent.json").is_file()
     generic._thread_to_session_by_slug.clear()
     await runner({"messages": [HumanMessage(content="again")]}, config)
     assert captured["session_id"] == "session-api-1"
-    assert len(set(captured["execution_roots"])) == 2
-    assert all(UUID(path.name).version == 4 for path in captured["execution_roots"])
-    assert captured["session_cwds"] == [session_cwd, session_cwd]
-    assert captured["config"].preload_script.parent == captured["config"].dsh_patch.parent
-    assert generic._session_cwd("api_agent", "thread-runner") == session_cwd
-
-
-@pytest.mark.asyncio
-async def test_runner_control_scopes_web_and_api_session_and_workspace(tmp_path, monkeypatch):
-    from deeptutor.testlab_backend.agents.web_mcp import (
-        dsh_driver_generic as generic, dsh_driver_graph as graph,
-    )
-    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import DshEvent
-
-    async def exercise(driver_kind):
-        module = generic if driver_kind == "api_agent" else graph
-        slug = driver_kind
-        business_root = tmp_path / f"business-{driver_kind}"
-        business_marker = business_root / "memories" / "AGENTS.md"
-        business_marker.parent.mkdir(parents=True)
-        business_marker.write_text("private business memory", encoding="utf-8")
-        replay_workspace = tmp_path / f"fresh-workspace-{driver_kind}"
-        replay_home = tmp_path / f"fresh-home-{driver_kind}"
-        execution_root = (
-            tmp_path / "runtime" / driver_kind / "executions" / f"execution-{driver_kind}"
-        )
-        assets = make_assets(
-            tmp_path, agent_slug=slug, biz_mcp_url=None, inherit_mcp_bindings=False,
-            memory_ws_root=business_root, skills_dirs=[],
-        )
-        prepared = assets_module.PreparedRuntime(
-            [], {}, execution_id=f"execution-{driver_kind}", execution_root=execution_root,
-            control=DshRunControl(
-                origin="evaluation", learning_enabled=False,
-                session_home=replay_home, workspace_root=replay_workspace,
-            ),
-        )
-        scoped_assets = []
-
-        async def record_scope(candidate, _context):
-            scoped_assets.append(candidate)
-            return candidate
-
-        async def record_prepare(candidate, *_args, **kwargs):
-            assert candidate.memory_ws_root == replay_workspace
-            assert candidate.workspace_ws_root == replay_workspace
-            assert kwargs["run_control"].session_home == replay_home
-            return prepared
-
-        monkeypatch.setattr(module, "resolve_bound_mcp_assets", AsyncMock(return_value=(assets, False)))
-        monkeypatch.setattr(module, "scope_memory_workspace", record_scope)
-        monkeypatch.setattr(module, "prepare_runtime_config", record_prepare)
-        monkeypatch.setattr(
-            module, "render_patch_yml_for_assets",
-            AsyncMock(return_value=execution_root / "cordis.patch.yml"),
-        )
-        monkeypatch.setattr(module, "build_runtime_env_for_assets", AsyncMock(return_value={}))
-        captured = {}
-
-        class StubExecutor:
-            def __init__(self, config):
-                captured["config"] = config
-
-            def protect_browser_secrets(self, _values):
-                pass
-
-            async def stream_chat(self, *_args, **_kwargs):
-                yield DshEvent(type="final", text=f"done-{driver_kind}")
-
-        monkeypatch.setattr(module, "DshWebAgentExecutor", StubExecutor)
-        control = prepared.control
-        thread_id = f"fresh-{driver_kind}"
-        if driver_kind == "api_agent":
-            monkeypatch.setattr(module, "_REPO_ROOT", tmp_path)
-            runner = generic._make_runner_node(slug, run_control=control)
-            output = await runner(
-                {"messages": [HumanMessage(content="go")]},
-                {"configurable": {
-                    "thread_id": thread_id,
-                    "session_home": str(tmp_path / "model-home"),
-                    "workspace_root": str(tmp_path / "model-workspace"),
-                }, "metadata": {
-                    "session_home": str(tmp_path / "metadata-home"),
-                    "workspace_root": str(tmp_path / "metadata-workspace"),
-                }},
-            )
-        else:
-            monkeypatch.setattr(
-                module, "runtime_dir_for", lambda _thread_id: tmp_path / "runtime" / "web_agent",
-            )
-            graph._thread_to_session.clear()
-            output = await graph._dsh_runner_node(
-                {"messages": [HumanMessage(content="go")]},
-                {"configurable": {"thread_id": thread_id}, "metadata": {
-                    "session_home": str(tmp_path / "model-home"),
-                    "workspace_root": str(tmp_path / "model-workspace"),
-                }}, run_control=control,
-            )
-        assert captured["config"].dsh_home == replay_home
-        assert captured["config"].dsh_patch.parent == execution_root
-        assert captured["config"].preload_script == execution_root / "mcp-env.cjs"
-        if driver_kind == "api_agent":
-            assert captured["config"].cwd == generic._runtime_dir(thread_id) / "sessions" / slug
-        else:
-            assert captured["config"].cwd == tmp_path / "runtime" / "web_agent" / "sessions" / slug
-        assert scoped_assets[0].memory_ws_root == business_root
-        assert output["messages"][0].additional_kwargs["dsh_meta"]["execution_id"] == (
-            f"execution-{driver_kind}"
-        )
-        assert business_marker.read_text(encoding="utf-8") == "private business memory"
-        return output
-
-    await exercise("api_agent")
-    await exercise("web_agent")
 
 
 def test_mcp_raw_name_compatibility_is_scoped_to_known_service_aliases():

@@ -20,6 +20,8 @@ def isolate_stack_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(stack, "ensure_testlab_dependencies", lambda _services: None)
     monkeypatch.setattr(stack, "RUN_DIR", tmp_path / "logs" / "pids")
     monkeypatch.setattr(stack, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(stack, "shared_chrome_enabled", lambda: False)
+    monkeypatch.setattr(stack, "ensure_shared_chrome_cli", lambda: 0)
 
 
 def test_entry_import_and_status_do_not_require_rich(tmp_path):
@@ -180,6 +182,8 @@ def test_full_start_orders_backend_mcp_then_agents_and_web(monkeypatch):
     monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
     monkeypatch.setattr(stack, "_prepare_web_runtime", lambda: calls.append(("build_web", 3782)))
     monkeypatch.setattr(stack, "ensure_mcps", lambda: calls.append(("mcp", True)) or True)
+    monkeypatch.setattr(stack, "start_shared_chrome", lambda: healthy_ports.add(9222))
+    monkeypatch.setattr(stack, "ensure_shared_chrome_cli", lambda: 0)
 
     def spawn(service):
         calls.append(("spawn", service.port))
@@ -576,6 +580,17 @@ def test_worker_start_restores_missing_api_and_checks_mcp_before_worker(monkeypa
     monkeypatch.setattr(stack, "wait_healthy", lambda service, *_args: healthy_ports.add(service.port) or True)
     assert stack.cmd_start(start_args(only="2027")) == 0
     assert calls == ["mcp", "langgraph_2026", "langgraph_worker_1"]
+
+
+def test_api_restart_does_not_spawn_filtered_dependencies(monkeypatch):
+    calls = []
+    monkeypatch.setattr(stack, "cmd_stop", lambda _args: 0)
+    monkeypatch.setattr(stack, "cmd_start", lambda _args: 0)
+    monkeypatch.setattr(stack.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(stack, "health_ok", lambda _service: False)
+    monkeypatch.setattr(stack, "spawn", lambda service: calls.append(service.key) or 2500)
+    assert stack.cmd_restart(start_args(action="restart", only="2026", mcp=False)) == 0
+    assert calls == []
 
 
 def test_worker_start_preserves_explicit_stop_scope(monkeypatch):

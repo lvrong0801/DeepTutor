@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
-from deeptutor.testlab_backend.agents._shared.messages import append_to_system_message
+from deepagents.middleware._utils import append_to_system_message
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.tools import BaseTool, tool
 from langchain_mcp_adapters.client import MultiServerMCPClient
