@@ -1,0 +1,81 @@
+- generic [ref=f13e2]:
+  - generic [ref=f13e56]:
+    - link "跳到主内容" [ref=f13e57] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f13e58]:
+      - generic [ref=f13e59]:
+        - link "京算词元工厂 京算词元工厂" [ref=f13e60] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f13e62]:
+            - generic [ref=f13e66]: 京
+          - generic [ref=f13e67]: 京算词元工厂
+        - navigation "站点导航" [ref=f13e68]:
+          - link "首页" [ref=f13e69] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f13e70] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f13e72]:
+          - generic [ref=f13e73]:
+            - button "消息" [ref=f13e74] [cursor=pointer]
+            - button "用户菜单" [ref=f13e78] [cursor=pointer]: jingsuan_lvrong@qa94294430
+          - button [aria-hidden]
+    - generic [ref=f13e79]:
+      - list [ref=f13e86]:
+        - listitem [ref=f13e87]:
+          - link "总览" [ref=f13e88] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f13e95]:
+          - link "模型广场" [ref=f13e96] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f13e101]:
+          - link "账户管理" [active] [ref=f13e102] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f13e107]:
+          - link "API Key" [ref=f13e108] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f13e114]:
+        - main [ref=f13e231]:
+          - generic [ref=f13e233]:
+            - generic [ref=f13e234]:
+              - paragraph [ref=f13e237]: 下午好，QA子用户94294430
+              - paragraph [ref=f13e238]: 2026年11月10日 星期二
+            - generic [ref=f13e239]:
+              - heading "账户管理" [level=1] [ref=f13e240]
+              - paragraph [ref=f13e241]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f13e242]:
+              - tab "余额与充值" [selected] [ref=f13e243] [cursor=pointer]
+              - tab "账单流水" [ref=f13e244] [cursor=pointer]
+              - tab "密码管理" [ref=f13e245] [cursor=pointer]
+              - tab "账号设置" [ref=f13e246] [cursor=pointer]
+            - generic [ref=f13e247]:
+              - generic [ref=f13e248]:
+                - generic [ref=f13e249]:
+                  - paragraph [ref=f13e252]: 可用余额
+                  - generic [ref=f13e253]:
+                    - paragraph [ref=f13e254]: ¥0.00
+                    - generic [ref=f13e255]: 正常
+                  - generic [ref=f13e256]: 额度已使用 0.6%
+                - generic [ref=f13e261]:
+                  - paragraph [ref=f13e262]: 快速充值
+                  - paragraph [ref=f13e263]: 充值后实时到账。可选套餐与支付方式以系统配置为准。
+                  - generic [ref=f13e264]:
+                    - combobox [disabled] [ref=f13e265]:
+                      - generic [ref=f13e266]: ¥10 Token
+                    - textbox [disabled] [aria-hidden] [ref=f13e267]: amount:10
+                    - button "立即充值" [disabled] [ref=f13e268] [cursor=pointer]
+              - generic [ref=f13e269]:
+                - paragraph [ref=f13e271]: 消费概览
+                - generic [ref=f13e272]:
+                  - generic [ref=f13e273]:
+                    - paragraph [ref=f13e274]: 本月词元消耗
+                    - paragraph [ref=f13e275]: "0"
+                  - generic [ref=f13e276]:
+                    - paragraph [ref=f13e277]: 上月词元消耗
+                    - paragraph [ref=f13e278]: "0"
+                  - generic [ref=f13e279]:
+                    - paragraph [ref=f13e280]: 本月 API 调用次数
+                    - paragraph [ref=f13e281]: "0"
+                  - generic [ref=f13e282]:
+                    - paragraph [ref=f13e283]: 上月 API 调用次数
+                    - paragraph [ref=f13e284]: "0"
+  - region "Notifications Alt+T"

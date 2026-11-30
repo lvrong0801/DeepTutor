@@ -1,0 +1,114 @@
+- generic [ref=f1e2]:
+  - generic [ref=f1e5]:
+    - link "跳到主内容" [ref=f1e274] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f1e7]:
+      - generic [ref=f1e8]:
+        - link "京算词元工厂 京算词元工厂" [ref=f1e275] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f1e276]:
+            - generic [ref=f1e15]: 京
+          - generic [ref=f1e16]: 京算词元工厂
+        - navigation "站点导航" [ref=f1e277]:
+          - link "首页" [ref=f1e278] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f1e279] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f1e21]:
+          - generic [ref=f1e22]:
+            - button "消息" [ref=f1e280] [cursor=pointer]
+            - button "用户菜单" [ref=f1e281] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=f1e28]:
+      - generic [ref=f1e31]:
+        - list [ref=f1e33]:
+          - listitem [ref=f1e34]:
+            - link "返回控制台" [ref=f1e282] [cursor=pointer]:
+              - /url: /workspace/models
+        - generic [ref=f1e41]:
+          - generic [ref=f1e42]: 运营管理后台
+          - list [ref=f1e43]:
+            - listitem [ref=f1e44]:
+              - link "运营仪表盘" [ref=f1e283] [cursor=pointer]:
+                - /url: /platform/operations
+            - listitem [ref=f1e50]:
+              - link "用户管理" [ref=f1e284] [cursor=pointer]:
+                - /url: /members
+            - listitem [ref=f1e58]:
+              - link "渠道管理" [ref=f1e285] [cursor=pointer]:
+                - /url: /providers
+            - listitem [ref=f1e65]:
+              - link "模型管理" [ref=f1e286] [cursor=pointer]:
+                - /url: /platform/models
+            - listitem [ref=f1e71]:
+              - link "账单管理" [ref=f1e287] [cursor=pointer]:
+                - /url: /platform/billing
+            - listitem [ref=f1e77]:
+              - link "订单管理" [ref=f1e288] [cursor=pointer]:
+                - /url: /orders
+            - listitem [ref=f1e83]:
+              - link "公告消息" [ref=f1e289] [cursor=pointer]:
+                - /url: /platform/announcements
+            - listitem [ref=f1e89]:
+              - link "系统日志" [ref=f1e290] [cursor=pointer]:
+                - /url: /activity/common
+      - main [ref=f1e95]:
+        - main [ref=f1e97]:
+          - generic [ref=f1e99]:
+            - generic [ref=f1e100]:
+              - paragraph [ref=f1e101]: 运营后台 / 用户管理
+              - heading "后台用户管理" [level=2] [ref=f1e291]
+              - generic [ref=f1e105]:
+                - paragraph [ref=f1e106]: 共 2 位平台管理员 · 支持用户名、登录用户名查询
+                - generic [ref=f1e107]:
+                  - button "导出用户" [ref=f1e292] [cursor=pointer]
+                  - button "+ 添加用户" [active] [ref=f1e293] [cursor=pointer]
+            - tablist "用户类型" [ref=f1e294]:
+              - tab "平台管理员" [selected] [ref=f1e295] [cursor=pointer]
+              - tab "企业用户" [ref=f1e296] [cursor=pointer]
+            - generic [ref=f1e113]:
+              - generic [ref=f1e114]:
+                - textbox "搜索用户名 / 登录用户名" [ref=f1e297]
+                - generic [ref=f1e117]:
+                  - combobox "全部状态" [ref=f1e298] [cursor=pointer]
+                  - textbox [aria-hidden] [ref=f1e120]: all
+              - table [ref=f1e122]:
+                - rowgroup [ref=f1e123]:
+                  - row [ref=f1e299]:
+                    - columnheader "用户" [ref=f1e300]
+                    - columnheader "登录用户名" [ref=f1e301]
+                    - columnheader "注册时间" [ref=f1e302]
+                    - columnheader "状态" [ref=f1e303]
+                    - columnheader "操作" [ref=f1e304]
+                - rowgroup [ref=f1e130]:
+                  - row [ref=f1e305]:
+                    - cell [ref=f1e306]:
+                      - paragraph [ref=f1e134]: 平台管理员1
+                    - cell "platform1" [ref=f1e307]
+                    - cell "2026-11-10 17:00" [ref=f1e308]
+                    - cell "启用" [ref=f1e309]
+                    - cell [ref=f1e310]:
+                      - button "查看" [ref=f1e311] [cursor=pointer]
+                  - row [ref=f1e312]:
+                    - cell "platform 当前账号" [ref=f1e313]:
+                      - generic [ref=f1e147]:
+                        - paragraph [ref=f1e148]: platform
+                        - generic [ref=f1e149]: 当前账号
+                    - cell "platform" [ref=f1e314]
+                    - cell "2026-11-04 14:25" [ref=f1e315]
+                    - cell "启用" [ref=f1e316]
+                    - cell [ref=f1e317]:
+                      - button "查看" [ref=f1e318] [cursor=pointer]
+              - navigation "分页" [ref=f1e319]:
+                - paragraph [ref=f1e161]: 共2条
+                - generic [ref=f1e162]:
+                  - combobox "每页条数" [ref=f1e320]:
+                    - option "10 条/页" [selected]
+                    - option "20 条/页"
+                    - option "30 条/页"
+                    - option "50 条/页"
+                  - generic [ref=f1e165]:
+                    - button "上一页" [disabled]
+                    - button "第 1 页" [ref=f1e321] [cursor=pointer]: "1"
+                    - button "下一页" [disabled]
+  - region "Notifications Alt+T"

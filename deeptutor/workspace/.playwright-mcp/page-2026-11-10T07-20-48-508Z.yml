@@ -1,0 +1,93 @@
+- generic [ref=f17e2]:
+  - generic [ref=f17e56]:
+    - link "跳到主内容" [ref=f17e57] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f17e58]:
+      - generic [ref=f17e59]:
+        - link "京算词元工厂 京算词元工厂" [ref=f17e60] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f17e62]:
+            - generic [ref=f17e66]: 京
+          - generic [ref=f17e67]: 京算词元工厂
+        - navigation "站点导航" [ref=f17e68]:
+          - link "首页" [ref=f17e69] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f17e70] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f17e72]:
+          - generic [ref=f17e73]:
+            - button "消息" [ref=f17e74] [cursor=pointer]
+            - button "用户菜单" [ref=f17e78] [cursor=pointer]: jingsuan_lvrong@qa94294430
+          - button [aria-hidden]
+    - generic [ref=f17e79]:
+      - list [ref=f17e86]:
+        - listitem [ref=f17e87]:
+          - link "总览" [ref=f17e88] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f17e95]:
+          - link "模型广场" [ref=f17e96] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f17e101]:
+          - link "账户管理" [ref=f17e102] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f17e107]:
+          - link "API Key" [ref=f17e108] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f17e114]:
+        - main [ref=f17e116]:
+          - generic [ref=f17e118]:
+            - generic [ref=f17e119]:
+              - paragraph [ref=f17e122]: 下午好，QA子用户94294430
+              - paragraph [ref=f17e123]: 2026年11月10日 星期二
+            - generic [ref=f17e124]:
+              - generic [ref=f17e125]:
+                - heading "运营概览" [level=1] [ref=f17e126]
+                - paragraph [ref=f17e127]: 账户用量一览，查看余额、消耗趋势与近期调用。
+              - button "充值词元" [ref=f17e129] [cursor=pointer]
+            - heading "账户用量一览" [level=2] [ref=f17e131]
+            - generic [ref=f17e133]:
+              - generic [ref=f17e135]:
+                - paragraph [ref=f17e136]: 账户余额
+                - paragraph [ref=f17e137]: ¥0.00
+                - generic [ref=f17e138]: 额度充足
+              - generic [ref=f17e141]:
+                - paragraph [ref=f17e142]: 本月词元消耗
+                - paragraph [ref=f17e143]: "0"
+                - generic [ref=f17e144]: 较上月暂无可比数据
+              - generic [ref=f17e147]:
+                - paragraph [ref=f17e148]: 额度使用率
+                - paragraph [ref=f17e149]: 0.6%
+                - generic [ref=f17e150]: 剩余可用 99.4%
+              - generic [ref=f17e156]:
+                - paragraph [ref=f17e157]: 本月 API 调用次数
+                - paragraph [ref=f17e158]: "0"
+                - generic [ref=f17e159]: 较上月暂无可比数据
+            - generic [ref=f17e161]:
+              - generic [ref=f17e163]:
+                - generic [ref=f17e164]:
+                  - heading "词元消耗趋势" [level=3] [ref=f17e165]
+                  - combobox "趋势时间范围" [ref=f17e166] [cursor=pointer]:
+                    - generic [ref=f17e167]: 近 30 天
+                  - textbox [aria-hidden] [ref=f17e168]: 30d
+                - generic [ref=f17e171]:
+                  - paragraph [ref=f17e172]: 近 30 天暂无调用
+                  - paragraph [ref=f17e173]: 产生 API 调用后，这里会按天展示消耗趋势
+              - generic [ref=f17e175]:
+                - heading "资源调用分布" [level=3] [ref=f17e177]
+                - generic [ref=f17e180]:
+                  - paragraph [ref=f17e181]: 本月暂无模型调用
+                  - paragraph [ref=f17e182]: 按模型展示本月词元消耗占比
+            - generic [ref=f17e183]:
+              - generic [ref=f17e185]:
+                - heading "最近调用" [level=3] [ref=f17e187]
+                - generic [ref=f17e190]:
+                  - paragraph [ref=f17e191]: 暂无最近调用
+                  - paragraph [ref=f17e192]: 最近的 API 调用记录会展示在这里
+              - generic [ref=f17e194]:
+                - heading "待处理事项" [level=3] [ref=f17e196]
+                - paragraph [ref=f17e197]: 0 项
+                - paragraph [ref=f17e198]: 暂无待处理的告警或审核事项，一切正常。
+  - region "Notifications Alt+T":
+    - alert [ref=f17e200] [cursor=pointer]:
+      - generic [ref=f17e201]: 欢迎回来！
+      - progressbar [aria-hidden] [ref=f17e209]

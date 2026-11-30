@@ -1,0 +1,104 @@
+- generic [ref=f18e2]:
+  - generic [ref=f18e6]:
+    - link "跳到主内容" [ref=f18e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f18e8]:
+      - generic [ref=f18e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=f18e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f18e12]:
+            - generic [ref=f18e16]: 京
+          - generic [ref=f18e17]: 京算词元工厂
+        - navigation "站点导航" [ref=f18e18]:
+          - link "首页" [ref=f18e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f18e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f18e22]:
+          - generic [ref=f18e23]:
+            - button "消息" [ref=f18e24] [cursor=pointer]
+            - button "用户菜单" [ref=f18e28] [cursor=pointer]: jingsuan_lvrong@qa94294430
+          - button [aria-hidden]
+    - generic [ref=f18e29]:
+      - list [ref=f18e36]:
+        - listitem [ref=f18e37]:
+          - link "总览" [ref=f18e38] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f18e45]:
+          - link "模型广场" [ref=f18e46] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f18e51]:
+          - link "账户管理" [ref=f18e52] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f18e57]:
+          - link "API Key" [ref=f18e58] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f18e64]:
+        - main [ref=f18e66]:
+          - generic [ref=f18e68]:
+            - generic [ref=f18e69]:
+              - paragraph [ref=f18e72]: 下午好，QA子用户94294430
+              - paragraph [ref=f18e73]: 2026年11月10日 星期二
+            - generic [ref=f18e74]:
+              - heading "账户管理" [level=1] [ref=f18e75]
+              - paragraph [ref=f18e76]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f18e77]:
+              - tab "余额与充值" [ref=f18e78] [cursor=pointer]
+              - tab "账单流水" [ref=f18e79] [cursor=pointer]
+              - tab "密码管理" [ref=f18e80] [cursor=pointer]
+              - tab "账号设置" [active] [selected] [ref=f18e81] [cursor=pointer]
+            - generic [ref=f18e163]:
+              - generic [ref=f18e164]:
+                - generic [ref=f18e165]:
+                  - generic [ref=f18e166]:
+                    - paragraph [ref=f18e167]: 账号设置
+                    - paragraph [ref=f18e168]: 维护账号基础信息与企业成员权限
+                  - generic [ref=f18e169]: 普通用户
+                - generic [ref=f18e171]:
+                  - generic [aria-hidden] [ref=f18e172]: J
+                  - generic [ref=f18e173]:
+                    - paragraph [ref=f18e174]: QA子用户94294430
+                    - paragraph [ref=f18e175]: "@jingsuan_lvrong@qa94294430"
+                  - generic [ref=f18e176]:
+                    - paragraph [ref=f18e177]: 剩余额度
+                    - paragraph [ref=f18e178]: ¥0
+                    - paragraph [ref=f18e179]: 请求 0 次
+                - generic [ref=f18e180]:
+                  - generic [ref=f18e181]:
+                    - paragraph [ref=f18e182]: 登录用户名
+                    - paragraph [ref=f18e183]: jingsuan_lvrong@qa94294430
+                  - generic [ref=f18e184]:
+                    - paragraph [ref=f18e185]: 角色
+                    - paragraph [ref=f18e186]: 普通用户
+                  - generic [ref=f18e187]:
+                    - paragraph [ref=f18e188]: 账号状态
+                    - paragraph [ref=f18e189]: 正常
+                  - generic [ref=f18e190]:
+                    - paragraph [ref=f18e191]: 所属企业
+                    - paragraph [ref=f18e192]: 京算测试账号
+                - generic [ref=f18e194]:
+                  - paragraph [ref=f18e195]: 基本信息
+                  - paragraph [ref=f18e196]: 昵称会展示在账户页与部分管理视图中
+                - generic [ref=f18e197]:
+                  - generic [ref=f18e198]:
+                    - generic [ref=f18e199]: 昵称
+                    - textbox "昵称" [ref=f18e200]: QA子用户94294430
+                  - button "保存昵称" [ref=f18e201] [cursor=pointer]
+              - generic [ref=f18e202]:
+                - generic [ref=f18e203]:
+                  - paragraph [ref=f18e204]: 子用户角色与权限
+                  - paragraph [ref=f18e205]: 企业管理员可配置子用户的权限范围。
+                - generic [ref=f18e206]:
+                  - generic [ref=f18e207]:
+                    - paragraph [ref=f18e208]: 模型访问权限
+                    - paragraph [ref=f18e209]: 允许访问私有模型。
+                    - generic [ref=f18e210]: 未开通
+                  - generic [ref=f18e211]:
+                    - paragraph [ref=f18e212]: 企业余额权限
+                    - paragraph [ref=f18e213]: 允许消耗企业账户余额。
+                    - generic [ref=f18e214]: 未开通
+                  - generic [ref=f18e215]:
+                    - paragraph [ref=f18e216]: API Key 权限
+                    - paragraph [ref=f18e217]: 允许生成 API Key。
+                    - generic [ref=f18e218]: 未开通
+  - region "Notifications Alt+T"

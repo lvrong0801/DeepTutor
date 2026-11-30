@@ -1,0 +1,88 @@
+- generic [ref=f5e2]:
+  - generic [ref=f5e5]:
+    - link "跳到主内容" [ref=f5e6] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f5e7]:
+      - generic [ref=f5e8]:
+        - link "京算词元工厂 京算词元工厂" [ref=f5e9] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f5e11]:
+            - generic [ref=f5e15]: 京
+          - generic [ref=f5e16]: 京算词元工厂
+        - navigation "站点导航" [ref=f5e17]:
+          - link "首页" [ref=f5e18] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f5e19] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f5e21]:
+          - generic [ref=f5e22]:
+            - button "消息" [ref=f5e23] [cursor=pointer]
+            - button "用户菜单" [ref=f5e27] [cursor=pointer]: ent_admin_81324638
+          - button [aria-hidden]
+    - generic [ref=f5e28]:
+      - list [ref=f5e35]:
+        - listitem [ref=f5e36]:
+          - link "总览" [ref=f5e37] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f5e44]:
+          - link "模型广场" [ref=f5e45] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f5e50]:
+          - link "账户管理" [ref=f5e51] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f5e56]:
+          - link "API Key" [ref=f5e57] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f5e63]:
+        - main [ref=f5e149]:
+          - generic [ref=f5e151]:
+            - generic [ref=f5e152]:
+              - paragraph [ref=f5e155]: 早上好，自动化管理员81324638
+              - paragraph [ref=f5e156]: 2026年11月10日 星期二
+            - generic [ref=f5e157]:
+              - heading "账户管理" [level=1] [ref=f5e158]
+              - paragraph [ref=f5e159]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f5e160]:
+              - tab "余额与充值" [ref=f5e161] [cursor=pointer]
+              - tab "账单流水" [ref=f5e162] [cursor=pointer]
+              - tab "订单管理" [ref=f5e163] [cursor=pointer]
+              - tab "企业与成员" [ref=f5e164] [cursor=pointer]
+              - tab "密码管理" [ref=f5e165] [cursor=pointer]
+              - tab "账号设置" [active] [selected] [ref=f5e166] [cursor=pointer]
+            - generic [ref=f5e238]:
+              - generic [ref=f5e239]:
+                - generic [ref=f5e240]:
+                  - paragraph [ref=f5e241]: 账号设置
+                  - paragraph [ref=f5e242]: 维护账号基础信息
+                - generic [ref=f5e243]: 企业用户
+              - generic [ref=f5e245]:
+                - generic [aria-hidden] [ref=f5e246]: E
+                - generic [ref=f5e247]:
+                  - paragraph [ref=f5e248]: 自动化管理员81324638
+                  - paragraph [ref=f5e249]: "@ent_admin_81324638"
+                - generic [ref=f5e250]:
+                  - paragraph [ref=f5e251]: 剩余额度
+                  - paragraph [ref=f5e252]: ¥0
+                  - paragraph [ref=f5e253]: 请求 0 次
+              - generic [ref=f5e254]:
+                - generic [ref=f5e255]:
+                  - paragraph [ref=f5e256]: 登录用户名
+                  - paragraph [ref=f5e257]: ent_admin_81324638
+                - generic [ref=f5e258]:
+                  - paragraph [ref=f5e259]: 角色
+                  - paragraph [ref=f5e260]: 企业用户
+                - generic [ref=f5e261]:
+                  - paragraph [ref=f5e262]: 账号状态
+                  - paragraph [ref=f5e263]: 正常
+                - generic [ref=f5e264]:
+                  - paragraph [ref=f5e265]: 所属企业
+                  - paragraph [ref=f5e266]: 自动化企业81324638
+              - generic [ref=f5e268]:
+                - paragraph [ref=f5e269]: 基本信息
+                - paragraph [ref=f5e270]: 昵称会展示在账户页与部分管理视图中
+              - generic [ref=f5e271]:
+                - generic [ref=f5e272]:
+                  - generic [ref=f5e273]: 昵称
+                  - textbox "昵称" [ref=f5e274]: 自动化管理员81324638
+                - button "保存昵称" [ref=f5e275] [cursor=pointer]
+  - region "Notifications Alt+T"

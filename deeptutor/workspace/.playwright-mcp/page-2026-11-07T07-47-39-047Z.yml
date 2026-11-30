@@ -1,0 +1,137 @@
+- generic [ref=e2]:
+  - generic [ref=e67]:
+    - link "跳到主内容" [ref=e68] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=e69]:
+      - generic [ref=e70]:
+        - link "京算词元工厂 京算词元工厂" [ref=e71] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=e73]:
+            - generic [ref=e77]: 京
+          - generic [ref=e78]: 京算词元工厂
+        - navigation "站点导航" [ref=e79]:
+          - link "首页" [ref=e80] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=e81] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=e83]:
+          - generic [ref=e84]:
+            - button "消息" [ref=e85] [cursor=pointer]
+            - button "用户菜单" [ref=e89] [cursor=pointer]: jingsuan_lvrong
+          - button [aria-hidden]
+    - generic [ref=e90]:
+      - list [ref=e97]:
+        - listitem [ref=e98]:
+          - link "总览" [ref=e99] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=e106]:
+          - link "模型广场" [ref=e107] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=e112]:
+          - link "账户管理" [ref=e113] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=e118]:
+          - link "API Key" [ref=e119] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=e125]:
+        - main [ref=e127]:
+          - generic [ref=e129]:
+            - generic [ref=e130]:
+              - paragraph [ref=e133]: 下午好，测试
+              - paragraph [ref=e134]: 2026年11月7日 星期六
+            - generic [ref=e135]:
+              - generic [ref=e136]:
+                - heading "运营概览" [level=1] [ref=e137]
+                - paragraph [ref=e138]: 账户用量一览，查看余额、消耗趋势与近期调用。
+              - button "充值词元" [ref=e140] [cursor=pointer]
+            - heading "账户用量一览" [level=2] [ref=e142]
+            - generic [ref=e144]:
+              - generic [ref=e146]:
+                - paragraph [ref=e147]: 账户余额
+                - paragraph [ref=e148]: ¥1,050,018.11
+                - generic [ref=e149]: 额度充足
+              - generic [ref=e152]:
+                - paragraph [ref=e153]: 本月词元消耗
+                - paragraph [ref=e154]: 1182.00M
+                - generic [ref=e156]:
+                  - generic [ref=e157]: +163.3%
+                  - generic [ref=e158]: 较上月
+              - generic [ref=e160]:
+                - paragraph [ref=e161]: 额度使用率
+                - paragraph [ref=e162]: 0.6%
+                - generic [ref=e163]: 剩余可用 99.4%
+              - generic [ref=e169]:
+                - paragraph [ref=e170]: 本月 API 调用次数
+                - paragraph [ref=e171]: 352,174
+                - generic [ref=e173]:
+                  - generic [ref=e174]: +7975.5%
+                  - generic [ref=e175]: 较上月
+            - generic [ref=e176]:
+              - generic [ref=e178]:
+                - generic [ref=e179]:
+                  - heading "词元消耗趋势" [level=3] [ref=e180]
+                  - combobox "趋势时间范围" [ref=e181] [cursor=pointer]:
+                    - generic [ref=e182]: 近 30 天
+                  - textbox [aria-hidden] [ref=e183]: 30d
+                - generic [ref=e184]:
+                  - generic [ref=e185]:
+                    - generic [ref=e186]: 347.34M
+                    - generic [ref=e187]: 173.67M
+                    - generic [ref=e188]: "0"
+                  - generic [ref=e251]:
+                    - generic [ref=e252]: 10-09
+                    - generic [ref=e253]: 10-19
+                    - generic [ref=e254]: 10-28
+                    - generic [ref=e255]: 11-07
+              - generic [ref=e257]:
+                - heading "资源调用分布" [level=3] [ref=e259]
+                - generic [ref=e260]:
+                  - generic [ref=e261]: 1630.90M
+                  - generic [ref=e262]: 本月消耗
+                - list [ref=e263]:
+                  - listitem [ref=e264]:
+                    - generic [ref=e265]:
+                      - generic [ref=e266]: kimi-k3
+                      - generic [ref=e267]: 1576.94M · 96.69%
+                  - listitem [ref=e270]:
+                    - generic [ref=e271]:
+                      - generic [ref=e272]: glm-5.3
+                      - generic [ref=e273]: 27.24M · 1.67%
+                  - listitem [ref=e276]:
+                    - generic [ref=e277]:
+                      - generic [ref=e278]: deepseek-v4.1-flash
+                      - generic [ref=e279]: 26.73M · 1.64%
+            - generic [ref=e282]:
+              - generic [ref=e284]:
+                - heading "最近调用" [level=3] [ref=e286]
+                - list [ref=e287]:
+                  - listitem [ref=e288]:
+                    - generic [ref=e289]:
+                      - paragraph [ref=e290]: kimi-k3
+                      - generic [ref=e291]: chat_completion
+                    - generic [ref=e292]: 46.9KTokens
+                  - listitem [ref=e293]:
+                    - generic [ref=e294]:
+                      - paragraph [ref=e295]: kimi-k3
+                      - generic [ref=e296]: chat_completion
+                    - generic [ref=e297]: 261Tokens
+                  - listitem [ref=e298]:
+                    - generic [ref=e299]:
+                      - paragraph [ref=e300]: kimi-k3
+                      - generic [ref=e301]: chat_completion
+                    - generic [ref=e302]: 42.5KTokens
+                  - listitem [ref=e303]:
+                    - generic [ref=e304]:
+                      - paragraph [ref=e305]: kimi-k3
+                      - generic [ref=e306]: chat_completion
+                    - generic [ref=e307]: 42.2KTokens
+                  - listitem [ref=e308]:
+                    - generic [ref=e309]:
+                      - paragraph [ref=e310]: kimi-k3
+                      - generic [ref=e311]: chat_completion
+                    - generic [ref=e312]: 38.0KTokens
+              - generic [ref=e314]:
+                - heading "待处理事项" [level=3] [ref=e316]
+                - paragraph [ref=e317]: 0 项
+                - paragraph [ref=e318]: 暂无待处理的告警或审核事项，一切正常。
+  - region "Notifications Alt+T"

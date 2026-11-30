@@ -1,0 +1,200 @@
+- generic [ref=e2]:
+  - generic [ref=e6]:
+    - main [ref=e7]:
+      - region [ref=e8]:
+        - generic [ref=e9]:
+          - paragraph [ref=e11]: GPU算力·大模型服务·企业级API
+          - heading "让每一个词元都有价值" [level=1] [ref=e12]
+          - paragraph [ref=e13]: 面向企业的一站式 AI 基础设施，统一管理模型调用、GPU 算力与团队协作，让智能应用从想法快速走向生产。
+          - link "进入控制台" [ref=e14] [cursor=pointer]:
+            - /url: /login?redirect=%2Fworkspace
+          - link "了解平台能力" [ref=e15] [cursor=pointer]:
+            - /url: "#home-platform"
+          - generic [ref=e16]:
+            - paragraph [ref=e17]: 99.9%
+            - paragraph [ref=e18]: 服务可用性
+          - generic [ref=e19]:
+            - paragraph [ref=e20]: <100ms
+            - paragraph [ref=e21]: 网关处理耗时
+          - generic [ref=e22]:
+            - paragraph [ref=e23]: 7×24
+            - paragraph [ref=e24]: 运维监控
+        - generic [ref=e26]:
+          - link "京算词元工厂" [ref=e27] [cursor=pointer]:
+            - /url: /
+          - link "登录" [ref=e30] [cursor=pointer]:
+            - /url: /login?redirect=%2Fworkspace
+        - generic "国资护航" [ref=e32]:
+          - generic [ref=e33]:
+            - paragraph [ref=e35]: 国资护航 · 企业级底座
+            - paragraph [ref=e36]: 北京国资护航 · 首家国资词元工厂
+            - paragraph [ref=e37]: 稳固平台在首都算力基础设施布局中的核心战略支撑地位，赋能新质生产力发展，围绕合规、数据安全与一站式服务构建企业级AI算力底座。
+            - list [ref=e38]:
+              - listitem [ref=e39]: 国资信用
+              - listitem [ref=e40]: 自持算力集群
+              - listitem [ref=e41]: 定制化方案
+              - listitem [ref=e42]: 属地化服务
+              - listitem [ref=e43]: 安全合规
+              - listitem [ref=e44]: 高质量交付
+      - region [ref=e45]:
+        - generic [ref=e46]:
+          - generic [ref=e47]:
+            - paragraph [ref=e49]: 平台能力
+            - heading "一套平台，覆盖完整 AI 链路" [level=2] [ref=e50]
+            - paragraph [ref=e51]: 从模型选型到线上调用，从算力托管到团队治理，所有能力集中在一个清晰的工作台。
+          - tablist "平台能力" [ref=e52]:
+            - tab "模型广场" [selected] [ref=e54] [cursor=pointer]
+            - tab "算力托管" [ref=e55] [cursor=pointer]
+            - tab "企业协作" [ref=e56] [cursor=pointer]
+            - tab "用量观察" [ref=e57] [cursor=pointer]
+          - paragraph [ref=e60]: 接入主流模型，统一 API 规范与调用体验。
+          - generic [ref=e61]:
+            - img "控制台模型广场界面"
+      - region [ref=e62]:
+        - generic [ref=e63]:
+          - generic [ref=e64]:
+            - paragraph [ref=e66]: 模型服务
+            - heading "汇聚顶级大模型，一键调用" [level=2] [ref=e67]
+            - paragraph [ref=e68]: 主流开源与商用模型持续接入，统一定价、统一鉴权、统一观测，按需调用。
+          - generic [ref=e69]:
+            - generic [ref=e70]:
+              - button "Kimi-K3" [ref=e71] [cursor=pointer]
+              - generic [ref=e75]:
+                - paragraph [ref=e76]: 支持超长上下文与多轮对话，中文理解与生成能力卓越
+                - generic [ref=e77]:
+                  - link [ref=e78] [cursor=pointer]:
+                    - /url: /login?redirect=%2Fplaza
+                    - text: 立即体验
+                  - link [ref=e79] [cursor=pointer]:
+                    - /url: /login?redirect=%2Fplaza
+                    - text: 了解详情
+            - generic [ref=e80]:
+              - button "DeepSeek- V4.1-Flash" [expanded] [ref=e81] [cursor=pointer]
+              - generic [ref=e87]:
+                - paragraph [ref=e88]: 采用混合专家（MoE）模型，主干参数552B，支持1M token 上下文
+                - generic [ref=e89]:
+                  - link "立即体验" [ref=e90] [cursor=pointer]:
+                    - /url: /login?redirect=%2Fplaza
+                  - link "了解详情" [ref=e91] [cursor=pointer]:
+                    - /url: /login?redirect=%2Fplaza
+            - generic [ref=e92]:
+              - button "Qwen3.8" [ref=e93] [cursor=pointer]
+              - generic [ref=e97]:
+                - paragraph [ref=e98]: 面向企业场景的开源大模型，推理高效、部署灵活
+                - generic [ref=e99]:
+                  - link [ref=e100] [cursor=pointer]:
+                    - /url: /login?redirect=%2Fplaza
+                    - text: 立即体验
+                  - link [ref=e101] [cursor=pointer]:
+                    - /url: /login?redirect=%2Fplaza
+                    - text: 了解详情
+          - generic "DeepSeek 模型能力演示" [ref=e103]
+      - region [ref=e104]:
+        - generic [ref=e105]:
+          - generic [ref=e106]:
+            - paragraph [ref=e108]: 基础设施
+            - heading "四位一体，构建AI基础设施全景" [level=2] [ref=e109]
+            - paragraph [ref=e110]: 围绕数据、模型、算力与应用，形成自底层资源到上层服务的完整能力闭环。
+          - generic [ref=e111]:
+            - img "京数示意图：数据要素与服务能力汇入模型训练与应用"
+            - generic [ref=e113]:
+              - generic [ref=e114]: "01"
+              - generic [ref=e115]: 京数
+            - paragraph [ref=e116]: 汇聚数据要素与数据服务能力，为模型训练与应用提供高质量的数据支撑。
+          - generic [ref=e117]:
+            - img "京模示意图：管理大模型仪表板"
+            - generic [ref=e119]:
+              - generic [ref=e120]: "02"
+              - generic [ref=e121]: 京模
+            - paragraph [ref=e122]: 统一接入与管理大模型，提供标准化、可编排的模型服务能力。
+          - generic [ref=e123]:
+            - img "京算示意图：词元算力集群"
+            - generic [ref=e125]:
+              - generic [ref=e126]: "03"
+              - generic [ref=e127]: 京算
+            - paragraph [ref=e128]: 整合集群与算力调度能力，为训练与推理提供稳定可靠的算力服务。
+          - generic [ref=e129]:
+            - img "京用示意图：业务场景连接"
+            - generic [ref=e131]:
+              - generic [ref=e132]: "04"
+              - generic [ref=e133]: 京用
+            - paragraph [ref=e134]: 面向业务场景沉淀应用服务能力，让智能应用更快落地与高效运行。
+      - region [ref=e135]:
+        - generic [ref=e136]:
+          - generic [ref=e137]:
+            - paragraph [ref=e139]: 领先优势
+            - heading "四个领先，夯实算力底座" [level=2] [ref=e140]
+            - paragraph [ref=e141]: 从技术、设备、规模到服务，持续构建领先的公共算力服务能力。
+          - generic [ref=e142]:
+            - paragraph [ref=e143]: 技术领先
+            - paragraph [ref=e144]: 在集群建设、算力调度、异构计算、算力池化等方面形成完整技术体系，为大模型训练与行业应用提供稳定支撑。
+          - generic [ref=e145]:
+            - paragraph [ref=e146]: 设备领先
+            - paragraph [ref=e147]: 持续关注并跟随国际主流高端算力设备、网络设备、存储设备、安全设备，弃旧追新，保持代际优势。
+          - generic [ref=e148]:
+            - paragraph [ref=e149]: 规模领先
+            - paragraph [ref=e150]: 通过集约化布局和网络化运营，在京津冀区域率先形成领先的公共算力集群。
+          - generic [ref=e151]:
+            - paragraph [ref=e152]: 服务领先
+            - paragraph [ref=e153]: 构建面向头部模型企业和国家重点客户的专业化、体系化大规模算力服务能力。
+      - region [ref=e154]:
+        - generic [ref=e155]:
+          - generic [ref=e156]:
+            - paragraph [ref=e158]: 合作伙伴
+            - heading "合作模型" [level=2] [ref=e159]
+            - paragraph [ref=e160]: 与全球顶级模型厂商深度合作，主流模型持续接入中。
+          - list:
+            - listitem [ref=e161]:
+              - generic [ref=e162]:
+                - img "MiniMax" [ref=e164]
+                - generic [ref=e165]: MiniMax
+            - listitem [ref=e166]:
+              - generic [ref=e167]:
+                - img "DeepSeek" [ref=e169]
+                - generic [ref=e170]: DeepSeek
+            - listitem [ref=e171]:
+              - generic [ref=e172]:
+                - img "kimi" [ref=e174]
+                - generic [ref=e175]: kimi
+            - listitem [ref=e176]:
+              - generic [ref=e177]:
+                - img "Qwen" [ref=e179]
+                - generic [ref=e180]: Qwen
+            - listitem [ref=e181]:
+              - generic [ref=e182]:
+                - img "GLM" [ref=e184]
+                - generic [ref=e185]: GLM
+      - generic [ref=e187]:
+        - paragraph [ref=e189]: 京算词元工厂
+        - paragraph [ref=e190]: 让每一个词元都有价值
+        - navigation "平台" [ref=e191]:
+          - paragraph [ref=e192]: 平台
+          - list [ref=e193]:
+            - listitem [ref=e194]:
+              - generic [ref=e195] [cursor=pointer]: 模型服务
+            - listitem [ref=e196]:
+              - generic [ref=e197] [cursor=pointer]: 算力资源
+            - listitem [ref=e198]:
+              - generic [ref=e199] [cursor=pointer]: 安全合规
+        - navigation "支持" [ref=e200]:
+          - paragraph [ref=e201]: 支持
+          - list [ref=e202]:
+            - listitem [ref=e203]:
+              - generic [ref=e204] [cursor=pointer]: 帮助中心
+            - listitem [ref=e205]:
+              - generic [ref=e206] [cursor=pointer]: 服务状态
+            - listitem [ref=e207]:
+              - generic [ref=e208] [cursor=pointer]: 联系我们
+        - navigation "关于" [ref=e209]:
+          - paragraph [ref=e210]: 关于
+          - list [ref=e211]:
+            - listitem [ref=e212]:
+              - generic [ref=e213] [cursor=pointer]: 公司介绍
+            - listitem [ref=e214]:
+              - generic [ref=e215] [cursor=pointer]: 新闻动态
+            - listitem [ref=e216]:
+              - generic [ref=e217] [cursor=pointer]: 加入我们
+        - paragraph [ref=e219]: © 2026 京算词元工厂 · 北京国资护航
+        - paragraph [ref=e220]: 京ICP备××××××××号
+    - button "返回顶部"
+  - region "Notifications Alt+T"

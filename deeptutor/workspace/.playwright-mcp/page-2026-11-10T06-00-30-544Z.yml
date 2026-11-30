@@ -1,0 +1,48 @@
+- generic [ref=f2e2]:
+  - generic [ref=f2e5]:
+    - banner [ref=f2e6]:
+      - link "返回首页" [ref=f2e8] [cursor=pointer]:
+        - /url: /
+        - generic [ref=f2e10]: 京算词元工厂
+    - main [ref=f2e11]:
+      - generic [ref=f2e12]:
+        - generic [ref=f2e13]:
+          - heading "北京国资护航，首家国资词元工厂" [level=1] [ref=f2e14]
+          - paragraph [ref=f2e15]: 北京首家国资背景词元工厂，为央国企、科技企业等提供稳定全栈词元服务。
+          - list [ref=f2e16]:
+            - listitem [ref=f2e17]: 采用 PD 分离技术优化调度
+            - listitem [ref=f2e20]: 支持全场景定制部署
+            - listitem [ref=f2e23]: 严守最高安全合规标准
+        - generic [ref=f2e27]:
+          - heading "欢迎访问控制台" [level=2] [ref=f2e28]
+          - paragraph [ref=f2e29]: 登录后管理模型、算力与企业资源
+          - paragraph [ref=f2e30]: 账号登录
+          - generic [ref=f2e32]:
+            - textbox "账号" [ref=f2e35]:
+              - /placeholder: 请输入账号
+              - text: jscs1
+            - generic [ref=f2e38]:
+              - textbox "密码" [ref=f2e39]:
+                - /placeholder: 请输入密码
+                - text: Jscs@123456
+              - button "Toggle password visibility" [ref=f2e40] [cursor=pointer]
+            - generic [ref=f2e42]:
+              - checkbox "我已阅读并同意" [checked] [ref=f2e43]
+              - checkbox [checked] [aria-hidden] [ref=f2e44]
+              - paragraph [ref=f2e45]:
+                - text: 我已阅读并同意
+                - link "服务条款" [ref=f2e46] [cursor=pointer]:
+                  - /url: /legal/terms?from=login
+                - text: 、
+                - link "隐私政策" [ref=f2e47] [cursor=pointer]:
+                  - /url: /legal/privacy?from=login
+                - text: 和
+                - link "产品服务协议" [ref=f2e48] [cursor=pointer]:
+                  - /url: /legal/service?from=login
+            - button "登录" [ref=f2e49] [cursor=pointer]
+            - button "忘记密码？" [ref=f2e50] [cursor=pointer]
+          - paragraph [ref=f2e51]: 账号需由管理员开通，不支持自行注册
+  - region "Notifications Alt+T":
+    - alert [ref=f2e56] [cursor=pointer]:
+      - generic [ref=f2e57]: Request failed with status code 429
+      - progressbar [aria-hidden] [ref=f2e65]

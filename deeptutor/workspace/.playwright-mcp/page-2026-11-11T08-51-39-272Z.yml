@@ -1,0 +1,113 @@
+- generic [ref=f1e2]:
+  - generic [ref=f1e5]:
+    - link "跳到主内容" [ref=f1e6] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f1e7]:
+      - generic [ref=f1e8]:
+        - link "京算词元工厂 京算词元工厂" [ref=f1e9] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f1e11]:
+            - generic [ref=f1e15]: 京
+          - generic [ref=f1e16]: 京算词元工厂
+        - navigation "站点导航" [ref=f1e17]:
+          - link "首页" [ref=f1e18] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f1e19] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f1e21]:
+          - generic [ref=f1e22]:
+            - button "消息" [ref=f1e23] [cursor=pointer]
+            - button "用户菜单" [ref=f1e27] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=f1e28]:
+      - list [ref=f1e35]:
+        - listitem [ref=f1e36]:
+          - link "总览" [ref=f1e37] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f1e44]:
+          - link "模型广场" [ref=f1e45] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f1e50]:
+          - link "API Key" [ref=f1e51] [cursor=pointer]:
+            - /url: /api-keys
+        - listitem [ref=f1e57]:
+          - link "管理后台" [ref=f1e58] [cursor=pointer]:
+            - /url: /platform/operations
+      - main [ref=f1e71]:
+        - main [ref=f1e73]:
+          - generic [ref=f1e457]:
+            - generic [ref=f1e458]:
+              - paragraph [ref=f1e461]: 下午好，platform
+              - paragraph [ref=f1e462]: 2026年11月11日 星期三
+            - generic [ref=f1e463]:
+              - generic [ref=f1e464]:
+                - heading "模型广场" [level=1] [ref=f1e465]
+                - paragraph [ref=f1e466]: 兼容 OpenAI / Claude 接口规范，开箱即用
+              - button "托管私有模型" [ref=f1e468] [cursor=pointer]
+            - generic [ref=f1e469]:
+              - tablist "模型分类" [ref=f1e470]:
+                - tab "全部模型4" [ref=f1e471] [cursor=pointer]
+                - tab "文本对话4" [ref=f1e472] [cursor=pointer]
+                - tab "代码生成4" [ref=f1e473] [cursor=pointer]
+                - tab "大语言模型4" [ref=f1e474] [cursor=pointer]
+                - tab "生图大模型0" [ref=f1e475] [cursor=pointer]
+                - tab "视频大模型1" [ref=f1e476] [cursor=pointer]
+                - tab "向量模型0" [ref=f1e477] [cursor=pointer]
+                - tab "多态模型2" [selected] [ref=f1e478] [cursor=pointer]
+                - tab "语音模型0" [ref=f1e479] [cursor=pointer]
+              - generic [ref=f1e480]:
+                - searchbox "搜索模型名称或能力" [ref=f1e482]
+                - combobox "端点类型" [ref=f1e483] [cursor=pointer]
+                - textbox [aria-hidden] [ref=f1e485]: all
+                - combobox "模型大小" [ref=f1e486] [cursor=pointer]
+                - textbox [aria-hidden] [ref=f1e488]: all
+                - combobox "模型提供方" [ref=f1e489] [cursor=pointer]
+                - textbox [aria-hidden] [ref=f1e491]: all
+                - button "价格排序" [ref=f1e492] [cursor=pointer]
+            - generic [ref=f1e493]:
+              - paragraph [ref=f1e494]: 已筛选 2 个模型
+              - generic [ref=f1e496]:
+                - generic [ref=f1e497]:
+                  - button "glm-5.3 复制模型名称 Z.AI · 1M 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥8.00 / 百万词元 体验模型" [ref=f1e498] [cursor=pointer]:
+                    - generic [ref=f1e499]:
+                      - generic [ref=f1e503]:
+                        - generic [ref=f1e504]:
+                          - heading "glm-5.3" [level=3] [ref=f1e505]
+                          - button "复制模型名称" [ref=f1e506]
+                        - paragraph [ref=f1e510]: Z.AI · 1M 上下文
+                      - generic [ref=f1e511]: 已上线
+                    - generic [ref=f1e512]:
+                      - generic [ref=f1e513]: 文本对话
+                      - generic [ref=f1e514]: 代码生成
+                      - generic [ref=f1e515]: 大语言模型
+                    - generic [ref=f1e516]:
+                      - generic [ref=f1e517]: 输入 ¥8.00 / 百万词元
+                      - generic [ref=f1e518]: 体验模型
+                  - button "kimi-k3 复制模型名称 Moonshot AI · 1M 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥20 / 百万词元 体验模型" [ref=f1e521] [cursor=pointer]:
+                    - generic [ref=f1e522]:
+                      - generic [ref=f1e526]:
+                        - generic [ref=f1e527]:
+                          - heading "kimi-k3" [level=3] [ref=f1e528]
+                          - button "复制模型名称" [ref=f1e529]
+                        - paragraph [ref=f1e533]: Moonshot AI · 1M 上下文
+                      - generic [ref=f1e534]: 已上线
+                    - generic [ref=f1e535]:
+                      - generic [ref=f1e536]: 文本对话
+                      - generic [ref=f1e537]: 代码生成
+                      - generic [ref=f1e538]: 大语言模型
+                    - generic [ref=f1e539]:
+                      - generic [ref=f1e540]: 输入 ¥20 / 百万词元
+                      - generic [ref=f1e541]: 体验模型
+                - navigation "分页" [ref=f1e544]:
+                  - paragraph [ref=f1e545]: 共2条
+                  - generic [ref=f1e546]:
+                    - combobox "每页条数" [ref=f1e548]:
+                      - option "10 条/页"
+                      - option "20 条/页" [selected]
+                      - option "30 条/页"
+                      - option "50 条/页"
+                    - generic [ref=f1e549]:
+                      - button "上一页" [disabled]
+                      - button "第 1 页" [ref=f1e550] [cursor=pointer]: "1"
+                      - button "下一页" [disabled]
+  - region "Notifications Alt+T"

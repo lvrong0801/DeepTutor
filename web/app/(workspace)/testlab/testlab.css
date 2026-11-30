@@ -1,0 +1,271 @@
+/*
+ * TestLab desktop/laptop responsive contract.
+ * CSS pixels stay unchanged at every screen scale and DPR; only layout re-flows.
+ * Container queries measure the embedded work area, not just the monitor width.
+ */
+.testlab-main {
+  container: testlab / inline-size;
+  min-width: 0;
+  overscroll-behavior: contain;
+}
+
+.testlab-main > *,
+.testlab-two-col-grid > *,
+.testlab-stats-grid > * {
+  min-width: 0;
+}
+
+.testlab-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+
+.testlab-stats-grid,
+.testlab-two-col-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.testlab-stats-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@container testlab (min-width: 500px) {
+  .testlab-stats-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container testlab (min-width: 640px) {
+  .testlab-two-col-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.testlab-toolbar {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  padding: 10px 12px;
+}
+
+.testlab-toolbar > *,
+.testlab-toolbar [role="tablist"],
+.testlab-toolbar [role="tabpanel"] {
+  min-width: 0;
+}
+
+.testlab-toolbar [role="tablist"] {
+  flex-wrap: wrap;
+  height: auto;
+}
+
+.testlab-workspace {
+  height: calc(100dvh - 160px);
+  min-height: 0;
+}
+
+.testlab-nav-pane {
+  width: clamp(220px, 23cqw, 280px);
+  display: flex;
+  min-width: 220px;
+  flex-direction: column;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  min-height: 0;
+}
+
+@container testlab (max-width: 760px) {
+  .testlab-workspace {
+    height: auto;
+    min-height: calc(100dvh - 160px);
+  }
+
+  .testlab-nav-pane {
+    width: 100%;
+    min-width: 0;
+    max-height: 260px;
+    flex-shrink: 0;
+  }
+
+  .testlab-workspace > [data-panel-group] {
+    height: auto;
+    flex-direction: column !important;
+  }
+
+  .testlab-workspace > [data-panel-group] > [data-panel] {
+    flex: 1 1 auto;
+    width: 100% !important;
+    min-height: 320px;
+    overflow: visible;
+  }
+
+  .testlab-workspace > [data-panel-group] > [role="separator"] {
+    display: none;
+  }
+}
+
+.testlab-breadcrumb > * {
+  flex-shrink: 0;
+}
+
+.testlab-breadcrumb > a:last-child,
+.testlab-breadcrumb > span:last-child {
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+[data-testlab-pane] {
+  container: form-pane / inline-size;
+}
+
+.testlab-split-workspace {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.testlab-form-pane {
+  min-width: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  padding: 16px;
+}
+
+.testlab-form-pane > * + * {
+  margin-top: 20px;
+}
+
+@container form-pane (min-width: 420px) {
+  .testlab-form-pane {
+    padding: 20px;
+  }
+}
+
+@container testlab (min-width: 800px) {
+  .testlab-split-workspace {
+    display: grid;
+    grid-template-columns: minmax(300px, 420px) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .testlab-form-pane {
+    max-height: calc(100dvh - 144px);
+  }
+}
+
+@container testlab (min-width: 1080px) {
+  .testlab-split-workspace {
+    grid-template-columns: minmax(360px, 480px) minmax(0, 1fr);
+  }
+}
+
+.testlab-split-workspace > [data-testlab-main] {
+  min-height: 0 !important;
+  overflow-y: auto;
+}
+
+.testlab-split-workspace > [data-testlab-main] > div:first-child {
+  flex-wrap: wrap;
+}
+
+.testlab-split-workspace > [data-testlab-main] > div:nth-child(2) {
+  overflow-y: visible;
+}
+
+.testlab-split-workspace > [data-testlab-main] > div:last-child:not(:first-child) {
+  min-height: 260px;
+  height: clamp(260px, 42dvh, 360px);
+  flex-shrink: 0;
+}
+
+.testlab-main [class*="grid-cols-"] > * {
+  min-width: 0;
+}
+
+/* Shared embedded layout contracts used by all Testlab domains. */
+[data-testlab-shell] [data-panel],
+[data-testlab-shell] [data-testlab-main],
+[data-testlab-shell] .overflow-x-auto {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.testlab-ai-chat-panel {
+  container: ai-chat / inline-size;
+}
+
+.testlab-ai-chat-panel header > *,
+.testlab-ai-chat-panel form,
+.testlab-ai-chat-panel form textarea,
+.testlab-ai-chat-panel [data-radix-scroll-area-viewport] > div {
+  min-width: 0;
+}
+
+.testlab-ai-chat-panel pre,
+.testlab-ai-chat-panel table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@container ai-chat (max-width: 480px) {
+  .testlab-ai-chat-panel .ai-chat-header {
+    flex-wrap: wrap;
+    align-content: center;
+    padding: 8px 12px;
+  }
+
+  .testlab-ai-chat-panel .ai-chat-header > div:first-child {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+
+  .testlab-ai-chat-panel .ai-chat-header h1 {
+    max-width: 100%;
+  }
+
+  .testlab-ai-chat-panel .ai-chat-rag {
+    font-size: 12px;
+  }
+}
+
+@container testlab (max-width: 760px) {
+  .testlab-workspace[data-layout="responsive-panels"] {
+    height: auto;
+    min-height: calc(100dvh - 160px);
+    flex-direction: column;
+    overflow: auto;
+  }
+
+  .testlab-workspace[data-layout="responsive-panels"] > [data-panel] {
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 280px;
+    flex: 0 0 auto !important;
+  }
+
+  .testlab-workspace[data-layout="responsive-panels"] > [data-panel-group] > [data-panel] > div {
+    min-height: 280px;
+  }
+
+  .testlab-workspace[data-layout="responsive-panels"] > .testlab-nav-pane {
+    max-height: 300px;
+  }
+
+  .testlab-main [class~="grid-cols-2"],
+  .testlab-main [class~="grid-cols-3"],
+  .testlab-main [class~="grid-cols-4"] {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  }
+}

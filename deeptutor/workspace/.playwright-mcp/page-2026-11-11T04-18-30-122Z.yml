@@ -1,0 +1,115 @@
+- generic [ref=f11e2]:
+  - generic [ref=f11e53]:
+    - link "跳到主内容" [ref=f11e54] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f11e55]:
+      - generic [ref=f11e56]:
+        - link "京算词元工厂 京算词元工厂" [ref=f11e57] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f11e59]:
+            - generic [ref=f11e63]: 京
+          - generic [ref=f11e64]: 京算词元工厂
+        - navigation "站点导航" [ref=f11e65]:
+          - link "首页" [ref=f11e66] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f11e67] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f11e69]:
+          - generic [ref=f11e70]:
+            - button "消息" [ref=f11e71] [cursor=pointer]
+            - button "用户菜单" [ref=f11e75] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=f11e76]:
+      - list [ref=f11e83]:
+        - listitem [ref=f11e84]:
+          - link "总览" [ref=f11e85] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f11e92]:
+          - link "模型广场" [ref=f11e93] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f11e98]:
+          - link "API Key" [ref=f11e99] [cursor=pointer]:
+            - /url: /api-keys
+        - listitem [ref=f11e105]:
+          - link "管理后台" [ref=f11e106] [cursor=pointer]:
+            - /url: /platform/operations
+      - main [ref=f11e119]:
+        - main [ref=f11e121]:
+          - generic [ref=f11e123]:
+            - generic [ref=f11e124]:
+              - paragraph [ref=f11e127]: 下午好，platform
+              - paragraph [ref=f11e128]: 2026年11月11日 星期三
+            - generic [ref=f11e130]:
+              - heading "运营概览" [level=1] [ref=f11e131]
+              - paragraph [ref=f11e132]: 账户用量一览，查看余额、消耗趋势与近期调用。
+            - generic [ref=f11e133]:
+              - heading "账户用量一览" [level=2] [ref=f11e134]
+              - generic [ref=f11e135]:
+                - combobox "企业筛选" [ref=f11e136] [cursor=pointer]:
+                  - generic [ref=f11e137]: 企业：
+                  - generic [ref=f11e138]: 全部企业
+                - textbox [aria-hidden] [ref=f11e139]: all
+            - generic [ref=f11e141]:
+              - generic [ref=f11e143]:
+                - paragraph [ref=f11e144]: 当日词元消耗
+                - paragraph [ref=f11e145]: 42.61M
+                - paragraph [ref=f11e146]: 当日调用次数 153
+              - generic [ref=f11e148]:
+                - paragraph [ref=f11e149]: 本月词元消耗
+                - paragraph [ref=f11e150]: 1226.81M
+                - generic [ref=f11e152]:
+                  - generic [ref=f11e153]: +173.3%
+                  - generic [ref=f11e154]: 较上月
+              - generic [ref=f11e156]:
+                - paragraph [ref=f11e157]: 本月 API 调用次数
+                - paragraph [ref=f11e158]: 352,357
+                - generic [ref=f11e160]:
+                  - generic [ref=f11e161]: +7974.2%
+                  - generic [ref=f11e162]: 较上月
+            - generic [ref=f11e163]:
+              - generic [ref=f11e165]:
+                - generic [ref=f11e166]:
+                  - heading "词元消耗趋势" [level=3] [ref=f11e167]
+                  - combobox "趋势时间范围" [ref=f11e168] [cursor=pointer]:
+                    - generic [ref=f11e169]: 近 30 天
+                  - textbox [aria-hidden] [ref=f11e170]: 30d
+                - generic [ref=f11e171]:
+                  - generic [ref=f11e172]:
+                    - generic [ref=f11e173]: 347.34M
+                    - generic [ref=f11e174]: 173.67M
+                    - generic [ref=f11e175]: "0"
+                  - generic [ref=f11e238]:
+                    - generic [ref=f11e239]: 10-13
+                    - generic [ref=f11e240]: 10-23
+                    - generic [ref=f11e241]: 11-01
+                    - generic [ref=f11e242]: 11-11
+              - generic [ref=f11e244]:
+                - heading "资源调用分布" [level=3] [ref=f11e246]
+                - generic [ref=f11e247]:
+                  - generic [ref=f11e248]: 1675.71M
+                  - generic [ref=f11e249]: 本月消耗
+                - list [ref=f11e250]:
+                  - listitem [ref=f11e251]:
+                    - generic [ref=f11e252]:
+                      - generic [ref=f11e253]: kimi-k3
+                      - generic [ref=f11e254]: 1621.74M · 96.78%
+                  - listitem [ref=f11e257]:
+                    - generic [ref=f11e258]:
+                      - generic [ref=f11e259]: glm-5.3
+                      - generic [ref=f11e260]: 27.24M · 1.63%
+                  - listitem [ref=f11e263]:
+                    - generic [ref=f11e264]:
+                      - generic [ref=f11e265]: deepseek-v4.1-flash
+                      - generic [ref=f11e266]: 26.73M · 1.59%
+            - generic [ref=f11e271]:
+              - generic [ref=f11e272]:
+                - heading "模型调用分析" [level=3] [ref=f11e277]
+                - generic [ref=f11e278]: 总计 663
+              - generic [ref=f11e279]:
+                - button "调用趋势" [ref=f11e280] [cursor=pointer]
+                - button "调用次数分布" [ref=f11e281] [cursor=pointer]
+                - button "调用次数排行" [ref=f11e282] [cursor=pointer]
+  - region "Notifications Alt+T":
+    - alert [ref=f11e287] [cursor=pointer]:
+      - generic [ref=f11e288]: 欢迎回来！
+      - progressbar [aria-hidden] [ref=f11e296]

@@ -1,0 +1,115 @@
+- generic [ref=e2]:
+  - generic [ref=e53]:
+    - link "跳到主内容" [ref=e54] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=e55]:
+      - generic [ref=e56]:
+        - link "京算词元工厂 京算词元工厂" [ref=e57] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=e59]:
+            - generic [ref=e63]: 京
+          - generic [ref=e64]: 京算词元工厂
+        - navigation "站点导航" [ref=e65]:
+          - link "首页" [ref=e66] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=e67] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=e69]:
+          - generic [ref=e70]:
+            - button "消息" [ref=e71] [cursor=pointer]
+            - button "用户菜单" [ref=e75] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=e76]:
+      - list [ref=e83]:
+        - listitem [ref=e84]:
+          - link "总览" [ref=e85] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=e92]:
+          - link "模型广场" [ref=e93] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=e98]:
+          - link "API Key" [ref=e99] [cursor=pointer]:
+            - /url: /api-keys
+        - listitem [ref=e105]:
+          - link "管理后台" [ref=e106] [cursor=pointer]:
+            - /url: /platform/operations
+      - main [ref=e119]:
+        - main [ref=e121]:
+          - generic [ref=e123]:
+            - generic [ref=e124]:
+              - paragraph [ref=e127]: 下午好，platform
+              - paragraph [ref=e128]: 2026年11月11日 星期三
+            - generic [ref=e130]:
+              - heading "运营概览" [level=1] [ref=e131]
+              - paragraph [ref=e132]: 账户用量一览，查看余额、消耗趋势与近期调用。
+            - generic [ref=e133]:
+              - heading "账户用量一览" [level=2] [ref=e134]
+              - generic [ref=e135]:
+                - combobox "企业筛选" [ref=e136] [cursor=pointer]:
+                  - generic [ref=e137]: 企业：
+                  - generic [ref=e138]: 全部企业
+                - textbox [aria-hidden] [ref=e139]: all
+            - generic [ref=e141]:
+              - generic [ref=e143]:
+                - paragraph [ref=e144]: 当日词元消耗
+                - paragraph [ref=e145]: 100.55M
+                - paragraph [ref=e146]: 当日调用次数 456
+              - generic [ref=e148]:
+                - paragraph [ref=e149]: 本月词元消耗
+                - paragraph [ref=e150]: 1284.75M
+                - generic [ref=e152]:
+                  - generic [ref=e153]: +186.2%
+                  - generic [ref=e154]: 较上月
+              - generic [ref=e156]:
+                - paragraph [ref=e157]: 本月 API 调用次数
+                - paragraph [ref=e158]: 352,660
+                - generic [ref=e160]:
+                  - generic [ref=e161]: +7981.1%
+                  - generic [ref=e162]: 较上月
+            - generic [ref=e163]:
+              - generic [ref=e165]:
+                - generic [ref=e166]:
+                  - heading "词元消耗趋势" [level=3] [ref=e167]
+                  - combobox "趋势时间范围" [ref=e168] [cursor=pointer]:
+                    - generic [ref=e169]: 近 30 天
+                  - textbox [aria-hidden] [ref=e170]: 30d
+                - generic [ref=e171]:
+                  - generic [ref=e172]:
+                    - generic [ref=e173]: 347.34M
+                    - generic [ref=e174]: 173.67M
+                    - generic [ref=e175]: "0"
+                  - generic [ref=e238]:
+                    - generic [ref=e239]: 10-13
+                    - generic [ref=e240]: 10-23
+                    - generic [ref=e241]: 11-01
+                    - generic [ref=e242]: 11-11
+              - generic [ref=e244]:
+                - heading "资源调用分布" [level=3] [ref=e246]
+                - generic [ref=e247]:
+                  - generic [ref=e248]: 1733.64M
+                  - generic [ref=e249]: 本月消耗
+                - list [ref=e250]:
+                  - listitem [ref=e251]:
+                    - generic [ref=e252]:
+                      - generic [ref=e253]: kimi-k3
+                      - generic [ref=e254]: 1679.68M · 96.89%
+                  - listitem [ref=e257]:
+                    - generic [ref=e258]:
+                      - generic [ref=e259]: glm-5.3
+                      - generic [ref=e260]: 27.24M · 1.57%
+                  - listitem [ref=e263]:
+                    - generic [ref=e264]:
+                      - generic [ref=e265]: deepseek-v4.1-flash
+                      - generic [ref=e266]: 26.73M · 1.54%
+            - generic [ref=e271]:
+              - generic [ref=e272]:
+                - heading "模型调用分析" [level=3] [ref=e277]
+                - generic [ref=e278]: 总计 648
+              - generic [ref=e279]:
+                - button "调用趋势" [ref=e280] [cursor=pointer]
+                - button "调用次数分布" [ref=e281] [cursor=pointer]
+                - button "调用次数排行" [ref=e282] [cursor=pointer]
+  - region "Notifications Alt+T":
+    - alert [ref=e287] [cursor=pointer]:
+      - generic [ref=e288]: 欢迎回来！
+      - progressbar [aria-hidden] [ref=e296]

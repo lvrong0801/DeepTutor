@@ -1,0 +1,569 @@
+[
+ {
+  "method": "DELETE",
+  "path": "/api-endpoints/{}",
+  "files": [
+   "api-endpoints.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/web-pages/{}",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}",
+  "files": [
+   "projects.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/android-tests/scenarios/{}",
+  "files": [
+   "android-tests.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/api-tests/{}",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/folders/{}",
+  "files": [
+   "folders.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/gpu-monitor/configs/{}",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/infra-targets/{}",
+  "files": [
+   "infra-tools.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/llm-env-profiles/{}",
+  "files": [
+   "llm-env-profiles.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/pentests/reports/{}",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/pentests/{}",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/perf-runs/{}",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/perf-scenarios/{}",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/reports/runs/{}",
+  "files": [
+   "category-report.tsx"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/web-functions/sub-functions/{}",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "DELETE",
+  "path": "/projects/{}/web-functions/{}",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/api-endpoints/{}",
+  "files": [
+   "api-endpoints.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/web-pages/{}",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/android-tests/scenarios",
+  "files": [
+   "android-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/api-endpoints",
+  "files": [
+   "api-endpoints.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/api-tests",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/api-tests/{}",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/api-tests/{}/runs",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/api-tests/{}/runs/{}",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/api-tests/{}/runs/{}/results",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/folders/{}/api-tests",
+  "files": [
+   "api-tests-extended.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/gpu-monitor/configs",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/gpu-monitor/report/{}",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/gpu-monitor/snapshots",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/gpu-monitor/status",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/infra-targets",
+  "files": [
+   "infra-tools.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/llm-env-profiles",
+  "files": [
+   "llm-env-profiles.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/pentests",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/pentests/reports/{}",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/pentests/reports/{}/download",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/pentests/{}/reports",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/pentests/{}/vulnerabilities",
+  "files": [
+   "pentest.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/perf-overview",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/perf-runs",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/perf-runs/{}",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/perf-scenarios",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/perf-scenarios/{}/script",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/perf-scenarios/{}/sweep-analysis",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/reports/runs/{}",
+  "files": [
+   "api-run-detail-dialog.tsx"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/reports/summary",
+  "files": [
+   "category-report.tsx"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-functions",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-functions/sub-functions",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-functions/sub-functions/{}",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-functions/{}",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-pages",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-tests",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-tests/{}",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "GET",
+  "path": "/projects/{}/web-tests/{}/runs",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/api-endpoints/{}",
+  "files": [
+   "api-endpoints.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/web-pages/{}",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/api-tests/{}",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/gpu-monitor/configs/{}",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/infra-targets/{}",
+  "files": [
+   "infra-tools.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/llm-env-profiles/{}",
+  "files": [
+   "llm-env-profiles.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/perf-scenarios/{}",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/web-functions/sub-functions/{}",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/web-functions/{}",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "PATCH",
+  "path": "/projects/{}/web-tests/{}",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/android-tests/scenarios",
+  "files": [
+   "android-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/api-tests/{}/run",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/gpu-monitor/configs",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/gpu-monitor/start",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/gpu-monitor/stop",
+  "files": [
+   "gpu-monitor.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/infra-targets",
+  "files": [
+   "infra-tools.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/infra-targets/{}/test",
+  "files": [
+   "infra-tools.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/llm-env-profiles",
+  "files": [
+   "llm-env-profiles.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/perf-runs",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/perf-runs/{}/cancel",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/perf-scenarios",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/perf-scenarios/{}/sweep-backfill-hold",
+  "files": [
+   "perf-tests.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/reports/runs/{}/rerun",
+  "files": [
+   "api-run-detail-dialog.tsx"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/web-functions",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/web-functions/sub-functions",
+  "files": [
+   "web-functions.ts"
+  ]
+ },
+ {
+  "method": "POST",
+  "path": "/projects/{}/web-pages",
+  "files": [
+   "web-tests.ts"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/projects/{}/api-tests/{}/script",
+  "files": [
+   "api-tests.ts"
+  ]
+ },
+ {
+  "method": "PUT",
+  "path": "/projects/{}/web-tests/{}/script",
+  "files": [
+   "web-tests.ts"
+  ]
+ }
+]

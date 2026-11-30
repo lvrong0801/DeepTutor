@@ -1,0 +1,11 @@
+{
+  "name": "midscene-bridge",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "DeepTutor web 测试 midscene 视觉降级桥(@midscene/web PlaywrightAgent)",
+  "dependencies": {
+    "@midscene/web": "^1.17.7",
+    "@playwright/test": "^1.65.0"
+  }
+}

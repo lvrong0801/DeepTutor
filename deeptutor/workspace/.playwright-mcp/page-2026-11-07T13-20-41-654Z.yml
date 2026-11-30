@@ -1,0 +1,406 @@
+- generic [ref=f4e2]:
+  - generic [ref=f4e271]:
+    - link "跳到主内容" [ref=f4e272] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f4e273]:
+      - generic [ref=f4e274]:
+        - link "京算词元工厂 京算词元工厂" [ref=f4e275] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f4e277]:
+            - generic [ref=f4e281]: 京
+          - generic [ref=f4e282]: 京算词元工厂
+        - navigation "站点导航" [ref=f4e283]:
+          - link "首页" [ref=f4e284] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f4e285] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f4e287]:
+          - generic [ref=f4e288]:
+            - button "消息" [ref=f4e289] [cursor=pointer]
+            - button "用户菜单" [ref=f4e293] [cursor=pointer]: jingsuan_lvrong
+          - button [aria-hidden]
+    - generic [ref=f4e294]:
+      - list [ref=f4e301]:
+        - listitem [ref=f4e302]:
+          - link "总览" [ref=f4e303] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f4e310]:
+          - link "模型广场" [ref=f4e311] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f4e316]:
+          - link "账户管理" [ref=f4e317] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f4e322]:
+          - link "API Key" [ref=f4e323] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f4e329]:
+        - main [ref=f4e535]:
+          - generic [ref=f4e537]:
+            - generic [ref=f4e538]:
+              - paragraph [ref=f4e541]: 晚上好，测试
+              - paragraph [ref=f4e542]: 2026年11月7日 星期六
+            - generic [ref=f4e543]:
+              - heading "账户管理" [level=1] [ref=f4e544]
+              - paragraph [ref=f4e545]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f4e546]:
+              - tab "余额与充值" [ref=f4e547] [cursor=pointer]
+              - tab "账单流水" [selected] [ref=f4e548] [cursor=pointer]
+              - tab "订单管理" [ref=f4e549] [cursor=pointer]
+              - tab "企业与成员" [ref=f4e550] [cursor=pointer]
+              - tab "密码管理" [ref=f4e551] [cursor=pointer]
+              - tab "账号设置" [ref=f4e552] [cursor=pointer]
+            - generic [ref=f4e601]:
+              - generic [ref=f4e603]:
+                - paragraph [ref=f4e604]: 账单流水
+                - paragraph [ref=f4e605]: 模型消费记录按时间列出。月报按所选时间段汇总各月消耗。
+              - tablist [ref=f4e606]:
+                - tab "用户流水明细" [active] [selected] [ref=f4e607] [cursor=pointer]
+                - tab "用户消费月报" [ref=f4e608] [cursor=pointer]
+              - generic [ref=f4e609]:
+                - textbox "搜索模型名称" [ref=f4e1168]
+                - combobox "选择用户" [ref=f4e612] [cursor=pointer]:
+                  - generic [ref=f4e613]: 全部
+                - textbox [aria-hidden] [ref=f4e614]: __ALL_SUB_USERS__
+                - button "2026-11-01 00:00 ~ 2026-11-07 21:19" [ref=f4e1169] [cursor=pointer]
+              - table [ref=f4e1172]:
+                - rowgroup [ref=f4e1173]:
+                  - row [ref=f4e1174]:
+                    - columnheader "时间" [ref=f4e1175]
+                    - columnheader "用户" [ref=f4e1176]
+                    - columnheader "令牌" [ref=f4e1177]
+                    - columnheader "模型" [ref=f4e1178]
+                    - columnheader "耗时" [ref=f4e1179]
+                    - columnheader "Tokens" [ref=f4e1180]
+                    - columnheader "费用" [ref=f4e1181]
+                    - columnheader "操作" [ref=f4e1182]
+                - rowgroup [ref=f4e1183]:
+                  - row [ref=f4e1184] [cursor=pointer]:
+                    - cell "2026-11-05 15:18:45 模型消费" [ref=f4e1185]:
+                      - generic [ref=f4e1186]:
+                        - generic [ref=f4e1187]: 2026-11-05 15:18:45
+                        - generic [ref=f4e1188]: 模型消费
+                    - cell "L lvrong" [ref=f4e1191]:
+                      - generic [ref=f4e1192]:
+                        - generic [ref=f4e1193]: L
+                        - generic "lvrong" [ref=f4e1195]
+                    - cell "1105" [ref=f4e1196]:
+                      - 'generic "Click to copy: 1105" [ref=f4e1198]': "1105"
+                    - cell "Moonshot kimi-k3" [ref=f4e1203]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1205]':
+                        - generic [ref=f4e1206]:
+                          - generic "Moonshot" [ref=f4e1207]:
+                            - img "MoonshotAI" [ref=f4e1208]
+                          - generic [ref=f4e1210]: kimi-k3
+                    - cell "3.0s 首token 2.3s 流式 · 27 t/s" [ref=f4e1211]:
+                      - generic [ref=f4e1212]:
+                        - generic [ref=f4e1213]:
+                          - generic [ref=f4e1215]: 3.0s
+                          - generic [ref=f4e1216]: 首token 2.3s
+                        - generic [ref=f4e1217]: 流式 · 27 t/s
+                    - cell "46,809 / 81" [ref=f4e1218]
+                    - cell "- ¥0.94428" [ref=f4e1221]:
+                      - generic [ref=f4e1222]:
+                        - generic [ref=f4e1223]: "-"
+                        - generic [ref=f4e1224]: ¥0.94428
+                    - cell "查看" [ref=f4e1225]
+                  - row [ref=f4e1226] [cursor=pointer]:
+                    - cell "2026-11-05 15:18:19 模型消费" [ref=f4e1227]:
+                      - generic [ref=f4e1228]:
+                        - generic [ref=f4e1229]: 2026-11-05 15:18:19
+                        - generic [ref=f4e1230]: 模型消费
+                    - cell "L lvrong" [ref=f4e1233]:
+                      - generic [ref=f4e1234]:
+                        - generic [ref=f4e1235]: L
+                        - generic "lvrong" [ref=f4e1237]
+                    - cell "1105" [ref=f4e1238]:
+                      - 'generic "Click to copy: 1105" [ref=f4e1240]': "1105"
+                    - cell "Moonshot kimi-k3" [ref=f4e1245]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1247]':
+                        - generic [ref=f4e1248]:
+                          - generic "Moonshot" [ref=f4e1249]:
+                            - img "MoonshotAI" [ref=f4e1250]
+                          - generic [ref=f4e1252]: kimi-k3
+                    - cell "1.0s 首token 0.4s 流式 · 160 t/s" [ref=f4e1253]:
+                      - generic [ref=f4e1254]:
+                        - generic [ref=f4e1255]:
+                          - generic [ref=f4e1257]: 1.0s
+                          - generic [ref=f4e1258]: 首token 0.4s
+                        - generic [ref=f4e1259]: 流式 · 160 t/s
+                    - cell "101 / 160 缓存↓ 64" [ref=f4e1260]:
+                      - generic [ref=f4e1261]:
+                        - generic [ref=f4e1262]: 101 / 160
+                        - generic [ref=f4e1263]: 缓存↓ 64
+                    - cell "- ¥0.016868" [ref=f4e1265]:
+                      - generic [ref=f4e1266]:
+                        - generic [ref=f4e1267]: "-"
+                        - generic [ref=f4e1268]: ¥0.016868
+                    - cell "查看" [ref=f4e1269]
+                  - row [ref=f4e1270] [cursor=pointer]:
+                    - cell "2026-11-05 09:37:06 模型消费" [ref=f4e1271]:
+                      - generic [ref=f4e1272]:
+                        - generic [ref=f4e1273]: 2026-11-05 09:37:06
+                        - generic [ref=f4e1274]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1277]:
+                      - generic [ref=f4e1278]:
+                        - generic [ref=f4e1279]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1281]
+                    - cell "work" [ref=f4e1282]:
+                      - 'generic "Click to copy: work" [ref=f4e1284]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1289]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1291]':
+                        - generic [ref=f4e1292]:
+                          - generic "Moonshot" [ref=f4e1293]:
+                            - img "MoonshotAI" [ref=f4e1294]
+                          - generic [ref=f4e1296]: kimi-k3
+                    - cell "2.0s 首token 0.5s 流式 · 57 t/s" [ref=f4e1297]:
+                      - generic [ref=f4e1298]:
+                        - generic [ref=f4e1299]:
+                          - generic [ref=f4e1301]: 2.0s
+                          - generic [ref=f4e1302]: 首token 0.5s
+                        - generic [ref=f4e1303]: 流式 · 57 t/s
+                    - cell "42,415 / 114 缓存↓ 41,984" [ref=f4e1304]:
+                      - generic [ref=f4e1305]:
+                        - generic [ref=f4e1306]: 42,415 / 114
+                        - generic [ref=f4e1307]: 缓存↓ 41,984
+                    - cell "- ¥0.103988" [ref=f4e1309]:
+                      - generic [ref=f4e1310]:
+                        - generic [ref=f4e1311]: "-"
+                        - generic [ref=f4e1312]: ¥0.103988
+                    - cell "查看" [ref=f4e1313]
+                  - row [ref=f4e1314] [cursor=pointer]:
+                    - cell "2026-11-05 09:37:01 模型消费" [ref=f4e1315]:
+                      - generic [ref=f4e1316]:
+                        - generic [ref=f4e1317]: 2026-11-05 09:37:01
+                        - generic [ref=f4e1318]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1321]:
+                      - generic [ref=f4e1322]:
+                        - generic [ref=f4e1323]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1325]
+                    - cell "work" [ref=f4e1326]:
+                      - 'generic "Click to copy: work" [ref=f4e1328]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1333]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1335]':
+                        - generic [ref=f4e1336]:
+                          - generic "Moonshot" [ref=f4e1337]:
+                            - img "MoonshotAI" [ref=f4e1338]
+                          - generic [ref=f4e1340]: kimi-k3
+                    - cell "7.0s 首token 0.5s 流式 · 157 t/s" [ref=f4e1341]:
+                      - generic [ref=f4e1342]:
+                        - generic [ref=f4e1343]:
+                          - generic [ref=f4e1345]: 7.0s
+                          - generic [ref=f4e1346]: 首token 0.5s
+                        - generic [ref=f4e1347]: 流式 · 157 t/s
+                    - cell "41,076 / 1,097 缓存↓ 37,888" [ref=f4e1348]:
+                      - generic [ref=f4e1349]:
+                        - generic [ref=f4e1350]: 41,076 / 1,097
+                        - generic [ref=f4e1351]: 缓存↓ 37,888
+                    - cell "- ¥0.249236" [ref=f4e1353]:
+                      - generic [ref=f4e1354]:
+                        - generic [ref=f4e1355]: "-"
+                        - generic [ref=f4e1356]: ¥0.249236
+                    - cell "查看" [ref=f4e1357]
+                  - row [ref=f4e1358] [cursor=pointer]:
+                    - cell "2026-11-05 09:36:50 模型消费" [ref=f4e1359]:
+                      - generic [ref=f4e1360]:
+                        - generic [ref=f4e1361]: 2026-11-05 09:36:50
+                        - generic [ref=f4e1362]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1365]:
+                      - generic [ref=f4e1366]:
+                        - generic [ref=f4e1367]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1369]
+                    - cell "work" [ref=f4e1370]:
+                      - 'generic "Click to copy: work" [ref=f4e1372]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1377]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1379]':
+                        - generic [ref=f4e1380]:
+                          - generic "Moonshot" [ref=f4e1381]:
+                            - img "MoonshotAI" [ref=f4e1382]
+                          - generic [ref=f4e1384]: kimi-k3
+                    - cell "3.0s 首token 0.5s 流式 · 162 t/s" [ref=f4e1385]:
+                      - generic [ref=f4e1386]:
+                        - generic [ref=f4e1387]:
+                          - generic [ref=f4e1389]: 3.0s
+                          - generic [ref=f4e1390]: 首token 0.5s
+                        - generic [ref=f4e1391]: 流式 · 162 t/s
+                    - cell "37,535 / 485 缓存↓ 34,048" [ref=f4e1392]:
+                      - generic [ref=f4e1393]:
+                        - generic [ref=f4e1394]: 37,535 / 485
+                        - generic [ref=f4e1395]: 缓存↓ 34,048
+                    - cell "- ¥0.186336" [ref=f4e1397]:
+                      - generic [ref=f4e1398]:
+                        - generic [ref=f4e1399]: "-"
+                        - generic [ref=f4e1400]: ¥0.186336
+                    - cell "查看" [ref=f4e1401]
+                  - row [ref=f4e1402] [cursor=pointer]:
+                    - cell "2026-11-05 09:36:42 模型消费" [ref=f4e1403]:
+                      - generic [ref=f4e1404]:
+                        - generic [ref=f4e1405]: 2026-11-05 09:36:42
+                        - generic [ref=f4e1406]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1409]:
+                      - generic [ref=f4e1410]:
+                        - generic [ref=f4e1411]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1413]
+                    - cell "work" [ref=f4e1414]:
+                      - 'generic "Click to copy: work" [ref=f4e1416]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1421]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1423]':
+                        - generic [ref=f4e1424]:
+                          - generic "Moonshot" [ref=f4e1425]:
+                            - img "MoonshotAI" [ref=f4e1426]
+                          - generic [ref=f4e1428]: kimi-k3
+                    - cell "—" [ref=f4e1429]
+                    - cell "33,996 / 109 缓存↓ 33,280" [ref=f4e1430]:
+                      - generic [ref=f4e1431]:
+                        - generic [ref=f4e1432]: 33,996 / 109
+                        - generic [ref=f4e1433]: 缓存↓ 33,280
+                    - cell "- ¥0.09178" [ref=f4e1435]:
+                      - generic [ref=f4e1436]:
+                        - generic [ref=f4e1437]: "-"
+                        - generic [ref=f4e1438]: ¥0.09178
+                    - cell "查看" [ref=f4e1439]
+                  - row [ref=f4e1440] [cursor=pointer]:
+                    - cell "2026-11-05 08:29:56 模型消费" [ref=f4e1441]:
+                      - generic [ref=f4e1442]:
+                        - generic [ref=f4e1443]: 2026-11-05 08:29:56
+                        - generic [ref=f4e1444]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1447]:
+                      - generic [ref=f4e1448]:
+                        - generic [ref=f4e1449]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1451]
+                    - cell "work" [ref=f4e1452]:
+                      - 'generic "Click to copy: work" [ref=f4e1454]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1459]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1461]':
+                        - generic [ref=f4e1462]:
+                          - generic "Moonshot" [ref=f4e1463]:
+                            - img "MoonshotAI" [ref=f4e1464]
+                          - generic [ref=f4e1466]: kimi-k3
+                    - cell "3.0s 首token 0.5s 流式 · 157 t/s" [ref=f4e1467]:
+                      - generic [ref=f4e1468]:
+                        - generic [ref=f4e1469]:
+                          - generic [ref=f4e1471]: 3.0s
+                          - generic [ref=f4e1472]: 首token 0.5s
+                        - generic [ref=f4e1473]: 流式 · 157 t/s
+                    - cell "41,200 / 472 缓存↓ 40,960" [ref=f4e1474]:
+                      - generic [ref=f4e1475]:
+                        - generic [ref=f4e1476]: 41,200 / 472
+                        - generic [ref=f4e1477]: 缓存↓ 40,960
+                    - cell "- ¥0.13392" [ref=f4e1479]:
+                      - generic [ref=f4e1480]:
+                        - generic [ref=f4e1481]: "-"
+                        - generic [ref=f4e1482]: ¥0.13392
+                    - cell "查看" [ref=f4e1483]
+                  - row [ref=f4e1484] [cursor=pointer]:
+                    - cell "2026-11-05 08:29:51 模型消费" [ref=f4e1485]:
+                      - generic [ref=f4e1486]:
+                        - generic [ref=f4e1487]: 2026-11-05 08:29:51
+                        - generic [ref=f4e1488]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1491]:
+                      - generic [ref=f4e1492]:
+                        - generic [ref=f4e1493]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1495]
+                    - cell "work" [ref=f4e1496]:
+                      - 'generic "Click to copy: work" [ref=f4e1498]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1503]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1505]':
+                        - generic [ref=f4e1506]:
+                          - generic "Moonshot" [ref=f4e1507]:
+                            - img "MoonshotAI" [ref=f4e1508]
+                          - generic [ref=f4e1510]: kimi-k3
+                    - cell "2.0s 首token 0.5s 流式 · 165 t/s" [ref=f4e1511]:
+                      - generic [ref=f4e1512]:
+                        - generic [ref=f4e1513]:
+                          - generic [ref=f4e1515]: 2.0s
+                          - generic [ref=f4e1516]: 首token 0.5s
+                        - generic [ref=f4e1517]: 流式 · 165 t/s
+                    - cell "40,782 / 330 缓存↓ 40,448" [ref=f4e1518]:
+                      - generic [ref=f4e1519]:
+                        - generic [ref=f4e1520]: 40,782 / 330
+                        - generic [ref=f4e1521]: 缓存↓ 40,448
+                    - cell "- ¥0.120576" [ref=f4e1523]:
+                      - generic [ref=f4e1524]:
+                        - generic [ref=f4e1525]: "-"
+                        - generic [ref=f4e1526]: ¥0.120576
+                    - cell "查看" [ref=f4e1527]
+                  - row [ref=f4e1528] [cursor=pointer]:
+                    - cell "2026-11-05 08:29:45 模型消费" [ref=f4e1529]:
+                      - generic [ref=f4e1530]:
+                        - generic [ref=f4e1531]: 2026-11-05 08:29:45
+                        - generic [ref=f4e1532]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1535]:
+                      - generic [ref=f4e1536]:
+                        - generic [ref=f4e1537]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1539]
+                    - cell "work" [ref=f4e1540]:
+                      - 'generic "Click to copy: work" [ref=f4e1542]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1547]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1549]':
+                        - generic [ref=f4e1550]:
+                          - generic "Moonshot" [ref=f4e1551]:
+                            - img "MoonshotAI" [ref=f4e1552]
+                          - generic [ref=f4e1554]: kimi-k3
+                    - cell "2.0s 首token 0.5s 流式 · 140 t/s" [ref=f4e1555]:
+                      - generic [ref=f4e1556]:
+                        - generic [ref=f4e1557]:
+                          - generic [ref=f4e1559]: 2.0s
+                          - generic [ref=f4e1560]: 首token 0.5s
+                        - generic [ref=f4e1561]: 流式 · 140 t/s
+                    - cell "40,302 / 280 缓存↓ 37,632" [ref=f4e1562]:
+                      - generic [ref=f4e1563]:
+                        - generic [ref=f4e1564]: 40,302 / 280
+                        - generic [ref=f4e1565]: 缓存↓ 37,632
+                    - cell "- ¥0.156664" [ref=f4e1567]:
+                      - generic [ref=f4e1568]:
+                        - generic [ref=f4e1569]: "-"
+                        - generic [ref=f4e1570]: ¥0.156664
+                    - cell "查看" [ref=f4e1571]
+                  - row [ref=f4e1572] [cursor=pointer]:
+                    - cell "2026-11-05 08:29:41 模型消费" [ref=f4e1573]:
+                      - generic [ref=f4e1574]:
+                        - generic [ref=f4e1575]: 2026-11-05 08:29:41
+                        - generic [ref=f4e1576]: 模型消费
+                    - cell "J jingsuan_lvrong" [ref=f4e1579]:
+                      - generic [ref=f4e1580]:
+                        - generic [ref=f4e1581]: J
+                        - generic "jingsuan_lvrong" [ref=f4e1583]
+                    - cell "work" [ref=f4e1584]:
+                      - 'generic "Click to copy: work" [ref=f4e1586]': work
+                    - cell "Moonshot kimi-k3" [ref=f4e1591]:
+                      - 'generic "Click to copy: kimi-k3" [ref=f4e1593]':
+                        - generic [ref=f4e1594]:
+                          - generic "Moonshot" [ref=f4e1595]:
+                            - img "MoonshotAI" [ref=f4e1596]
+                          - generic [ref=f4e1598]: kimi-k3
+                    - cell "1.0s 首token 0.5s 流式 · 293 t/s" [ref=f4e1599]:
+                      - generic [ref=f4e1600]:
+                        - generic [ref=f4e1601]:
+                          - generic [ref=f4e1603]: 1.0s
+                          - generic [ref=f4e1604]: 首token 0.5s
+                        - generic [ref=f4e1605]: 流式 · 293 t/s
+                    - cell "37,399 / 293 缓存↓ 34,048" [ref=f4e1606]:
+                      - generic [ref=f4e1607]:
+                        - generic [ref=f4e1608]: 37,399 / 293
+                        - generic [ref=f4e1609]: 缓存↓ 34,048
+                    - cell "- ¥0.164416" [ref=f4e1611]:
+                      - generic [ref=f4e1612]:
+                        - generic [ref=f4e1613]: "-"
+                        - generic [ref=f4e1614]: ¥0.164416
+                    - cell "查看" [ref=f4e1615]
+              - navigation "分页" [ref=f4e1616]:
+                - paragraph [ref=f4e1617]: 共352174条
+                - generic [ref=f4e1618]:
+                  - combobox "每页条数" [ref=f4e1620]:
+                    - option "10 条/页" [selected]
+                    - option "20 条/页"
+                    - option "30 条/页"
+                    - option "50 条/页"
+                  - generic [ref=f4e1621]:
+                    - button "上一页" [disabled]
+                    - button "第 1 页" [ref=f4e1622] [cursor=pointer]: "1"
+                    - button "第 2 页" [ref=f4e1623] [cursor=pointer]: "2"
+                    - button "第 3 页" [ref=f4e1624] [cursor=pointer]: "3"
+                    - button "第 4 页" [ref=f4e1625] [cursor=pointer]: "4"
+                    - generic [aria-hidden] [ref=f4e1626]: …
+                    - button "第 35218 页" [ref=f4e1627] [cursor=pointer]: "35218"
+                    - button "下一页" [ref=f4e1628] [cursor=pointer]
+  - region "Notifications Alt+T"

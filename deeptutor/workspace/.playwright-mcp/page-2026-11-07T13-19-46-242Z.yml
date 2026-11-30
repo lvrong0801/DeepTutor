@@ -1,0 +1,151 @@
+- generic [ref=f4e2]:
+  - generic [ref=f4e271]:
+    - link "跳到主内容" [ref=f4e272] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f4e273]:
+      - generic [ref=f4e274]:
+        - link "京算词元工厂 京算词元工厂" [ref=f4e275] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f4e277]:
+            - generic [ref=f4e281]: 京
+          - generic [ref=f4e282]: 京算词元工厂
+        - navigation "站点导航" [ref=f4e283]:
+          - link "首页" [ref=f4e284] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f4e285] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f4e287]:
+          - generic [ref=f4e288]:
+            - button "消息" [ref=f4e289] [cursor=pointer]
+            - button "用户菜单" [ref=f4e293] [cursor=pointer]: jingsuan_lvrong
+          - button [aria-hidden]
+    - generic [ref=f4e294]:
+      - list [ref=f4e301]:
+        - listitem [ref=f4e302]:
+          - link "总览" [ref=f4e303] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f4e310]:
+          - link "模型广场" [ref=f4e311] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f4e316]:
+          - link "账户管理" [ref=f4e317] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f4e322]:
+          - link "API Key" [ref=f4e323] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f4e329]:
+        - main [ref=f4e535]:
+          - generic [ref=f4e537]:
+            - generic [ref=f4e538]:
+              - paragraph [ref=f4e541]: 晚上好，测试
+              - paragraph [ref=f4e542]: 2026年11月7日 星期六
+            - generic [ref=f4e543]:
+              - heading "账户管理" [level=1] [ref=f4e544]
+              - paragraph [ref=f4e545]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f4e546]:
+              - tab "余额与充值" [ref=f4e547] [cursor=pointer]
+              - tab "账单流水" [selected] [ref=f4e548] [cursor=pointer]
+              - tab "订单管理" [ref=f4e549] [cursor=pointer]
+              - tab "企业与成员" [ref=f4e550] [cursor=pointer]
+              - tab "密码管理" [ref=f4e551] [cursor=pointer]
+              - tab "账号设置" [ref=f4e552] [cursor=pointer]
+            - generic [ref=f4e601]:
+              - generic [ref=f4e603]:
+                - paragraph [ref=f4e604]: 账单流水
+                - paragraph [ref=f4e605]: 模型消费记录按时间列出。月报按所选时间段汇总各月消耗。
+              - tablist [ref=f4e606]:
+                - tab "用户流水明细" [ref=f4e607] [cursor=pointer]
+                - tab "用户消费月报" [active] [selected] [ref=f4e608] [cursor=pointer]
+              - generic [ref=f4e609]:
+                - combobox "选择用户" [ref=f4e612] [cursor=pointer]:
+                  - generic [ref=f4e613]: 全部
+                - textbox [aria-hidden] [ref=f4e614]: __ALL_SUB_USERS__
+                - button "2026-01 ~ 2026-11" [ref=f4e1077] [cursor=pointer]
+              - table [ref=f4e1080]:
+                - rowgroup [ref=f4e1081]:
+                  - row [ref=f4e1082]:
+                    - columnheader "月份" [ref=f4e1083]
+                    - columnheader "请求次数" [ref=f4e1084]
+                    - columnheader "输入词元" [ref=f4e1085]
+                    - columnheader "输出词元" [ref=f4e1086]
+                    - columnheader "缓存词元" [ref=f4e1087]
+                    - columnheader "总词元" [ref=f4e1088]
+                - rowgroup [ref=f4e1089]:
+                  - row [ref=f4e1090]:
+                    - cell "2026年11月" [ref=f4e1091]
+                    - cell "352,174" [ref=f4e1092]
+                    - cell "596,607,554" [ref=f4e1093]
+                    - cell "64,548,327" [ref=f4e1094]
+                    - cell "520,848,192" [ref=f4e1095]
+                    - cell "661,155,881" [ref=f4e1096]
+                  - row [ref=f4e1097]:
+                    - cell "2026年10月" [ref=f4e1098]
+                    - cell "4,361" [ref=f4e1099]
+                    - cell "229,872,251" [ref=f4e1100]
+                    - cell "831,442" [ref=f4e1101]
+                    - cell "218,195,456" [ref=f4e1102]
+                    - cell "230,703,693" [ref=f4e1103]
+                  - row [ref=f4e1104]:
+                    - cell "2026年9月" [ref=f4e1105]
+                    - cell "0" [ref=f4e1106]
+                    - cell "0" [ref=f4e1107]
+                    - cell "0" [ref=f4e1108]
+                    - cell "0" [ref=f4e1109]
+                    - cell "0" [ref=f4e1110]
+                  - row [ref=f4e1111]:
+                    - cell "2026年8月" [ref=f4e1112]
+                    - cell "0" [ref=f4e1113]
+                    - cell "0" [ref=f4e1114]
+                    - cell "0" [ref=f4e1115]
+                    - cell "0" [ref=f4e1116]
+                    - cell "0" [ref=f4e1117]
+                  - row [ref=f4e1118]:
+                    - cell "2026年7月" [ref=f4e1119]
+                    - cell "0" [ref=f4e1120]
+                    - cell "0" [ref=f4e1121]
+                    - cell "0" [ref=f4e1122]
+                    - cell "0" [ref=f4e1123]
+                    - cell "0" [ref=f4e1124]
+                  - row [ref=f4e1125]:
+                    - cell "2026年6月" [ref=f4e1126]
+                    - cell "0" [ref=f4e1127]
+                    - cell "0" [ref=f4e1128]
+                    - cell "0" [ref=f4e1129]
+                    - cell "0" [ref=f4e1130]
+                    - cell "0" [ref=f4e1131]
+                  - row [ref=f4e1132]:
+                    - cell "2026年5月" [ref=f4e1133]
+                    - cell "0" [ref=f4e1134]
+                    - cell "0" [ref=f4e1135]
+                    - cell "0" [ref=f4e1136]
+                    - cell "0" [ref=f4e1137]
+                    - cell "0" [ref=f4e1138]
+                  - row [ref=f4e1139]:
+                    - cell "2026年4月" [ref=f4e1140]
+                    - cell "0" [ref=f4e1141]
+                    - cell "0" [ref=f4e1142]
+                    - cell "0" [ref=f4e1143]
+                    - cell "0" [ref=f4e1144]
+                    - cell "0" [ref=f4e1145]
+                  - row [ref=f4e1146]:
+                    - cell "2026年3月" [ref=f4e1147]
+                    - cell "0" [ref=f4e1148]
+                    - cell "0" [ref=f4e1149]
+                    - cell "0" [ref=f4e1150]
+                    - cell "0" [ref=f4e1151]
+                    - cell "0" [ref=f4e1152]
+                  - row [ref=f4e1153]:
+                    - cell "2026年2月" [ref=f4e1154]
+                    - cell "0" [ref=f4e1155]
+                    - cell "0" [ref=f4e1156]
+                    - cell "0" [ref=f4e1157]
+                    - cell "0" [ref=f4e1158]
+                    - cell "0" [ref=f4e1159]
+                  - row [ref=f4e1160]:
+                    - cell "2026年1月" [ref=f4e1161]
+                    - cell "0" [ref=f4e1162]
+                    - cell "0" [ref=f4e1163]
+                    - cell "0" [ref=f4e1164]
+                    - cell "0" [ref=f4e1165]
+                    - cell "0" [ref=f4e1166]
+  - region "Notifications Alt+T"

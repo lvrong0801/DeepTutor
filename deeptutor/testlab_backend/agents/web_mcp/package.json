@@ -1,0 +1,25 @@
+{
+  "name": "@testlab/dsh-web-guard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent-scoped Web tool lifecycle guard. No TestCase Provider or Bridge authorization.",
+  "type": "module",
+  "main": "./dsh_tool_guard.js",
+  "exports": {
+    ".": "./dsh_tool_guard.js",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=24.9.0",
+    "dsh": "0.2.1-rc.3"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-scope": "0.2.1-rc.3"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.18.5"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-scope": "^0.2.1-rc.3"
+  }
+}

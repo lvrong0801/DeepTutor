@@ -1,0 +1,91 @@
+- generic [ref=f4e2]:
+  - generic [ref=f4e271]:
+    - link "跳到主内容" [ref=f4e272] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f4e273]:
+      - generic [ref=f4e274]:
+        - link "京算词元工厂 京算词元工厂" [ref=f4e275] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f4e277]:
+            - generic [ref=f4e281]: 京
+          - generic [ref=f4e282]: 京算词元工厂
+        - navigation "站点导航" [ref=f4e283]:
+          - link "首页" [ref=f4e284] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f4e285] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f4e287]:
+          - generic [ref=f4e288]:
+            - button "消息" [ref=f4e289] [cursor=pointer]
+            - button "用户菜单" [ref=f4e293] [cursor=pointer]: jingsuan_lvrong
+          - button [aria-hidden]
+    - generic [ref=f4e294]:
+      - list [ref=f4e301]:
+        - listitem [ref=f4e302]:
+          - link "总览" [ref=f4e303] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f4e310]:
+          - link "模型广场" [ref=f4e311] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f4e316]:
+          - link "账户管理" [active] [ref=f4e317] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f4e322]:
+          - link "API Key" [ref=f4e323] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f4e329]:
+        - main [ref=f4e535]:
+          - generic [ref=f4e537]:
+            - generic [ref=f4e538]:
+              - paragraph [ref=f4e541]: 晚上好，测试
+              - paragraph [ref=f4e542]: 2026年11月7日 星期六
+            - generic [ref=f4e543]:
+              - heading "账户管理" [level=1] [ref=f4e544]
+              - paragraph [ref=f4e545]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f4e546]:
+              - tab "余额与充值" [selected] [ref=f4e547] [cursor=pointer]
+              - tab "账单流水" [ref=f4e548] [cursor=pointer]
+              - tab "订单管理" [ref=f4e549] [cursor=pointer]
+              - tab "企业与成员" [ref=f4e550] [cursor=pointer]
+              - tab "密码管理" [ref=f4e551] [cursor=pointer]
+              - tab "账号设置" [ref=f4e552] [cursor=pointer]
+            - generic [ref=f4e553]:
+              - generic [ref=f4e554]:
+                - generic [ref=f4e555]:
+                  - paragraph [ref=f4e558]: 可用余额
+                  - generic [ref=f4e559]:
+                    - paragraph [ref=f4e560]: ¥1,050,018.11
+                    - generic [ref=f4e561]: 正常
+                  - generic [ref=f4e562]: 额度已使用 0.6%
+                  - generic [ref=f4e568]:
+                    - paragraph [ref=f4e569]: 余额预警
+                    - paragraph [ref=f4e570]: 余额低于设定额度时提醒你。系统按该额度生效，暂不支持关闭。
+                  - generic [ref=f4e571]:
+                    - generic [ref=f4e572]:
+                      - generic [ref=f4e573]: 预警额度
+                      - spinbutton "预警额度" [ref=f4e574]: "100"
+                    - button "保存" [ref=f4e575] [cursor=pointer]
+                - generic [ref=f4e577]:
+                  - paragraph [ref=f4e578]: 快速充值
+                  - paragraph [ref=f4e579]: 充值后实时到账。可选套餐与支付方式以系统配置为准。
+                  - generic [ref=f4e580]:
+                    - combobox [disabled] [ref=f4e581]:
+                      - generic [ref=f4e582]: ¥10 Token
+                    - textbox [disabled] [aria-hidden] [ref=f4e583]: amount:10
+                    - button "立即充值" [disabled] [ref=f4e584] [cursor=pointer]
+              - generic [ref=f4e585]:
+                - paragraph [ref=f4e587]: 消费概览
+                - generic [ref=f4e588]:
+                  - generic [ref=f4e589]:
+                    - paragraph [ref=f4e590]: 本月词元消耗
+                    - paragraph [ref=f4e591]: 1182.00M
+                  - generic [ref=f4e592]:
+                    - paragraph [ref=f4e593]: 上月词元消耗
+                    - paragraph [ref=f4e594]: 448.90M
+                  - generic [ref=f4e595]:
+                    - paragraph [ref=f4e596]: 本月 API 调用次数
+                    - paragraph [ref=f4e597]: 352,174
+                  - generic [ref=f4e598]:
+                    - paragraph [ref=f4e599]: 上月 API 调用次数
+                    - paragraph [ref=f4e600]: 4,361
+  - region "Notifications Alt+T"

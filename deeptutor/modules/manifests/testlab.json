@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "id": "testlab",
+  "distribution": "deeptutor-testlab",
+  "requires": [],
+  "optional": [],
+  "paths": [
+    "deeptutor/testlab"
+  ],
+  "capabilities": {
+    "testcase_generate": {
+      "class_path": "deeptutor.testlab.capabilities.testcase_generate.capability:TestcaseGenerateCapability",
+      "config_model": "deeptutor.testlab.capabilities.testcase_generate.config:TestcaseGenerateRequestConfig",
+      "manifest": {
+        "name": "testcase_generate",
+        "description": "AI 测试用例生成：把需求描述委托给远程测试平台的 testcase_generator_agent，生成结构化测试用例（普通步骤或 BDD），并实时回显生成过程。",
+        "stages": [
+          "delegating",
+          "generating"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "testcase",
+          "tcgen"
+        ]
+      },
+      "order": 200
+    },
+    "api_test": {
+      "class_path": "deeptutor.testlab.capabilities.api_test.capability:ApiTestCapability",
+      "config_model": "deeptutor.testlab.capabilities.api_test.config:ApiTestRequestConfig",
+      "manifest": {
+        "name": "api_test",
+        "description": "API 自动化测试：委托给远程测试平台的 api_agent，覆盖 OpenAPI 解析、测试计划与代码生成、执行修复与报告。",
+        "stages": [
+          "delegating",
+          "executing"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "api",
+          "api-test"
+        ]
+      },
+      "order": 201
+    },
+    "web_test": {
+      "class_path": "deeptutor.testlab.capabilities.web_test.capability:WebTestCapability",
+      "config_model": "deeptutor.testlab.capabilities.web_test.config:WebTestRequestConfig",
+      "manifest": {
+        "name": "web_test",
+        "description": "Web UI 自动化测试：委托给远程测试平台的 web_agent，基于浏览器的 UI 测试设计、录制与执行。",
+        "stages": [
+          "delegating",
+          "executing"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "web",
+          "webtest"
+        ]
+      },
+      "order": 202
+    },
+    "perf_test": {
+      "class_path": "deeptutor.testlab.capabilities.perf_test.capability:PerfTestCapability",
+      "config_model": "deeptutor.testlab.capabilities.perf_test.config:PerfTestRequestConfig",
+      "manifest": {
+        "name": "perf_test",
+        "description": "性能测试：委托给远程测试平台的 perf_agent，用自然语言管理性能测试场景与压测运行（Locust / evalscope）。",
+        "stages": [
+          "delegating",
+          "executing"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "perf"
+        ]
+      },
+      "order": 203
+    },
+    "test_scheduler": {
+      "class_path": "deeptutor.testlab.capabilities.test_scheduler.capability:TestSchedulerCapability",
+      "config_model": "deeptutor.testlab.capabilities.test_scheduler.config:TestSchedulerRequestConfig",
+      "manifest": {
+        "name": "test_scheduler",
+        "description": "定时测试任务：委托给远程测试平台的 scheduler_agent，用自然语言创建/更新/启停测试计划里的周期性任务。",
+        "stages": [
+          "delegating",
+          "executing"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "schedule",
+          "tskl"
+        ]
+      },
+      "order": 204
+    },
+    "infra_ops": {
+      "class_path": "deeptutor.testlab.capabilities.infra_ops.capability:InfraOpsCapability",
+      "config_model": "deeptutor.testlab.capabilities.infra_ops.config:InfraOpsRequestConfig",
+      "manifest": {
+        "name": "infra_ops",
+        "description": "基础设施工具库：委托给远程测试平台的 infra_agent，登记与维护数据库/SSH 服务器目标并做通达性测试。",
+        "stages": [
+          "delegating",
+          "executing"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "infra"
+        ]
+      },
+      "order": 205
+    },
+    "security_test": {
+      "class_path": "deeptutor.testlab.capabilities.security_test.capability:SecurityTestCapability",
+      "config_model": "deeptutor.testlab.capabilities.security_test.config:SecurityTestRequestConfig",
+      "manifest": {
+        "name": "security_test",
+        "description": "渗透测试：委托给远程测试平台的 security_agent；近端带授权门（config 需 authorization_confirmed=true 并指定 target）。",
+        "stages": [
+          "delegating",
+          "scanning"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "pentest"
+        ]
+      },
+      "order": 206
+    },
+    "android_test": {
+      "class_path": "deeptutor.testlab.capabilities.android_test.capability:AndroidTestCapability",
+      "config_model": "deeptutor.testlab.capabilities.android_test.config:AndroidTestRequestConfig",
+      "manifest": {
+        "name": "android_test",
+        "description": "Android 应用测试：委托给远程测试平台的 android_agent，Appium 驱动的 App UI 测试设计与执行。",
+        "stages": [
+          "delegating",
+          "executing"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "android"
+        ]
+      },
+      "order": 207
+    },
+    "testlab_chat": {
+      "class_path": "deeptutor.testlab.capabilities.testlab_chat.capability:TestlabChatCapability",
+      "config_model": "deeptutor.testlab.capabilities.testlab_chat.config:TestlabChatRequestConfig",
+      "manifest": {
+        "name": "testlab_chat",
+        "description": "测试领域顾问对话：委托给远程测试平台的 chat_agent，资深测试工程师答疑（功能/自动化/接口/性能/安全/移动端）。",
+        "stages": [
+          "delegating",
+          "responding"
+        ],
+        "tools_used": [],
+        "cli_aliases": [
+          "tchat",
+          "consult"
+        ]
+      },
+      "order": 208
+    },
+    "testcase_native": {
+      "class_path": "deeptutor.testlab.capabilities.testcase_native.capability:TestcaseNativeCapability",
+      "config_model": "deeptutor.testlab.capabilities.testcase_native.config:TestcaseNativeRequestConfig",
+      "manifest": {
+        "name": "testcase_native",
+        "description": "原生测试用例生成（Phase C pilot）：DeepTutor 进程内 agent loop 调用 testlab REST 工具落库，不依赖远程 LangGraph Server；模型走基座前端配置。",
+        "stages": [
+          "preparing",
+          "solving"
+        ],
+        "tools_used": [
+          "testlab_case_lookup",
+          "testlab_case_create",
+          "testlab_plan_list",
+          "testlab_run_list",
+          "testlab_run_detail",
+          "testlab_scheduled_list"
+        ],
+        "cli_aliases": [
+          "tcnative",
+          "testcase-native"
+        ]
+      },
+      "order": 209
+    }
+  },
+  "loops": {},
+  "tools": {
+    "testlab_case_lookup": {
+      "class_path": "deeptutor.testlab.tools:TestlabCaseLookupTool",
+      "order": 210
+    },
+    "testlab_case_create": {
+      "class_path": "deeptutor.testlab.tools:TestlabCaseCreateTool",
+      "order": 211
+    },
+    "testlab_run_list": {
+      "class_path": "deeptutor.testlab.tools:TestlabRunListTool",
+      "order": 212
+    },
+    "testlab_run_detail": {
+      "class_path": "deeptutor.testlab.tools:TestlabRunDetailTool",
+      "order": 213
+    },
+    "testlab_plan_list": {
+      "class_path": "deeptutor.testlab.tools:TestlabPlanListTool",
+      "order": 214
+    },
+    "testlab_scheduled_list": {
+      "class_path": "deeptutor.testlab.tools:TestlabScheduledListTool",
+      "order": 215
+    }
+  },
+  "routes": [
+    {
+      "reference": "deeptutor.api.routers.testlab:router",
+      "options": {
+        "prefix": "/api/testlab",
+        "tags": [
+          "testlab"
+        ]
+      },
+      "auth": "authenticated",
+      "order": 700
+    }
+  ],
+  "commands": [],
+  "navigation": [],
+  "services": [],
+  "requirements": ["playwright==1.64.1", "alembic==1.20.1"],
+  "executables": []
+}

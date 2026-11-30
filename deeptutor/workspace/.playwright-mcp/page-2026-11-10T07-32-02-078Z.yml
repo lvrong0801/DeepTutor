@@ -1,0 +1,141 @@
+- generic [ref=f22e2]:
+  - generic [ref=f22e6]:
+    - link "跳到主内容" [ref=f22e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f22e8]:
+      - generic [ref=f22e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=f22e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f22e12]:
+            - generic [ref=f22e16]: 京
+          - generic [ref=f22e17]: 京算词元工厂
+        - navigation "站点导航" [ref=f22e18]:
+          - link "首页" [ref=f22e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f22e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f22e22]:
+          - generic [ref=f22e23]:
+            - button "消息" [ref=f22e24] [cursor=pointer]
+            - button "用户菜单" [ref=f22e28] [cursor=pointer]: jingsuan_lvrong@qa94294430
+          - button [aria-hidden]
+    - generic [ref=f22e29]:
+      - list [ref=f22e36]:
+        - listitem [ref=f22e37]:
+          - link "总览" [ref=f22e38] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f22e45]:
+          - link "模型广场" [ref=f22e46] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f22e51]:
+          - link "账户管理" [ref=f22e52] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f22e57]:
+          - link "API Key" [ref=f22e58] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f22e64]:
+        - main [ref=f22e66]:
+          - generic [ref=f22e68]:
+            - generic [ref=f22e69]:
+              - paragraph [ref=f22e72]: 下午好，QA子用户94294430
+              - paragraph [ref=f22e73]: 2026年11月10日 星期二
+            - generic [ref=f22e75]:
+              - heading "模型广场" [level=1] [ref=f22e76]
+              - paragraph [ref=f22e77]: 兼容 OpenAI / Claude 接口规范，开箱即用
+            - generic [ref=f22e78]:
+              - tablist "模型分类" [ref=f22e79]:
+                - tab "全部模型4" [selected] [ref=f22e80] [cursor=pointer]
+                - tab "文本对话4" [ref=f22e81] [cursor=pointer]
+                - tab "代码生成4" [ref=f22e82] [cursor=pointer]
+                - tab "大语言模型4" [ref=f22e83] [cursor=pointer]
+                - tab "生图大模型0" [ref=f22e84] [cursor=pointer]
+                - tab "视频大模型1" [ref=f22e85] [cursor=pointer]
+                - tab "向量模型0" [ref=f22e86] [cursor=pointer]
+                - tab "多态模型2" [ref=f22e87] [cursor=pointer]
+                - tab "语音模型0" [ref=f22e88] [cursor=pointer]
+              - generic [ref=f22e89]:
+                - searchbox "搜索模型名称或能力" [active] [ref=f22e91]
+                - combobox "端点类型" [ref=f22e92] [cursor=pointer]
+                - textbox [aria-hidden] [ref=f22e94]: all
+                - combobox "模型大小" [ref=f22e95] [cursor=pointer]
+                - textbox [aria-hidden] [ref=f22e97]: all
+                - combobox "模型提供方" [ref=f22e98] [cursor=pointer]
+                - textbox [aria-hidden] [ref=f22e100]: all
+                - button "价格排序" [ref=f22e101] [cursor=pointer]
+            - generic [ref=f22e102]:
+              - paragraph [ref=f22e103]: 共 4 个模型
+              - generic [ref=f22e105]:
+                - generic [ref=f22e106]:
+                  - button "glm-5.3 复制模型名称 Z.AI · 1M 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥8.00 / 百万词元 体验模型" [ref=f22e107] [cursor=pointer]:
+                    - generic [ref=f22e108]:
+                      - generic [ref=f22e112]:
+                        - generic [ref=f22e113]:
+                          - heading "glm-5.3" [level=3] [ref=f22e114]
+                          - button "复制模型名称" [ref=f22e115]
+                        - paragraph [ref=f22e119]: Z.AI · 1M 上下文
+                      - generic [ref=f22e120]: 已上线
+                    - generic [ref=f22e121]:
+                      - generic [ref=f22e122]: 文本对话
+                      - generic [ref=f22e123]: 代码生成
+                      - generic [ref=f22e124]: 大语言模型
+                    - generic [ref=f22e125]:
+                      - generic [ref=f22e126]: 输入 ¥8.00 / 百万词元
+                      - generic [ref=f22e127]: 体验模型
+                  - button "deepseek-v4.1-flash 复制模型名称 DeepSeek · 256K 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥2.00 / 百万词元 体验模型" [ref=f22e130] [cursor=pointer]:
+                    - generic [ref=f22e131]:
+                      - generic [ref=f22e135]:
+                        - generic [ref=f22e136]:
+                          - heading "deepseek-v4.1-flash" [level=3] [ref=f22e137]
+                          - button "复制模型名称" [ref=f22e138]
+                        - paragraph [ref=f22e142]: DeepSeek · 256K 上下文
+                      - generic [ref=f22e143]: 已上线
+                    - generic [ref=f22e144]:
+                      - generic [ref=f22e145]: 文本对话
+                      - generic [ref=f22e146]: 代码生成
+                      - generic [ref=f22e147]: 大语言模型
+                    - generic [ref=f22e148]:
+                      - generic [ref=f22e149]: 输入 ¥2.00 / 百万词元
+                      - generic [ref=f22e150]: 体验模型
+                  - button "kimi-k3 复制模型名称 Moonshot AI · 1M 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥20 / 百万词元 体验模型" [ref=f22e153] [cursor=pointer]:
+                    - generic [ref=f22e154]:
+                      - generic [ref=f22e158]:
+                        - generic [ref=f22e159]:
+                          - heading "kimi-k3" [level=3] [ref=f22e160]
+                          - button "复制模型名称" [ref=f22e161]
+                        - paragraph [ref=f22e165]: Moonshot AI · 1M 上下文
+                      - generic [ref=f22e166]: 已上线
+                    - generic [ref=f22e167]:
+                      - generic [ref=f22e168]: 文本对话
+                      - generic [ref=f22e169]: 代码生成
+                      - generic [ref=f22e170]: 大语言模型
+                    - generic [ref=f22e171]:
+                      - generic [ref=f22e172]: 输入 ¥20 / 百万词元
+                      - generic [ref=f22e173]: 体验模型
+                  - button "Qwen3.8-27B 复制模型名称 Alibaba · 256K 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥0.40 / 百万词元 体验模型" [ref=f22e176] [cursor=pointer]:
+                    - generic [ref=f22e177]:
+                      - generic [ref=f22e181]:
+                        - generic [ref=f22e182]:
+                          - heading "Qwen3.8-27B" [level=3] [ref=f22e183]
+                          - button "复制模型名称" [ref=f22e184]
+                        - paragraph [ref=f22e188]: Alibaba · 256K 上下文
+                      - generic [ref=f22e189]: 已上线
+                    - generic [ref=f22e190]:
+                      - generic [ref=f22e191]: 文本对话
+                      - generic [ref=f22e192]: 代码生成
+                      - generic [ref=f22e193]: 大语言模型
+                    - generic [ref=f22e194]:
+                      - generic [ref=f22e195]: 输入 ¥0.40 / 百万词元
+                      - generic [ref=f22e196]: 体验模型
+                - navigation "分页" [ref=f22e199]:
+                  - paragraph [ref=f22e200]: 共4条
+                  - generic [ref=f22e201]:
+                    - combobox "每页条数" [ref=f22e203]:
+                      - option "10 条/页"
+                      - option "20 条/页" [selected]
+                      - option "30 条/页"
+                      - option "50 条/页"
+                    - generic [ref=f22e204]:
+                      - button "上一页" [disabled]
+                      - button "第 1 页" [ref=f22e205] [cursor=pointer]: "1"
+                      - button "下一页" [disabled]
+  - region "Notifications Alt+T"

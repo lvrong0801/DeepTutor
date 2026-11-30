@@ -1,0 +1,46 @@
+- generic [ref=f2e2]:
+  - generic [ref=f2e313]:
+    - banner [ref=f2e314]:
+      - link "返回首页" [ref=f2e316] [cursor=pointer]:
+        - /url: /
+        - generic [ref=f2e318]: 京算词元工厂
+    - main [ref=f2e319]:
+      - generic [ref=f2e320]:
+        - generic [ref=f2e321]:
+          - heading "北京国资护航，首家国资词元工厂" [level=1] [ref=f2e322]
+          - paragraph [ref=f2e323]: 北京首家国资背景词元工厂，为央国企、科技企业等提供稳定全栈词元服务。
+          - list [ref=f2e324]:
+            - listitem [ref=f2e325]: 采用 PD 分离技术优化调度
+            - listitem [ref=f2e328]: 支持全场景定制部署
+            - listitem [ref=f2e331]: 严守最高安全合规标准
+        - generic [ref=f2e335]:
+          - heading "欢迎访问控制台" [level=2] [ref=f2e336]
+          - paragraph [ref=f2e337]: 登录后管理模型、算力与企业资源
+          - paragraph [ref=f2e338]: 账号登录
+          - generic [ref=f2e340]:
+            - textbox "账号" [ref=f2e343]:
+              - /placeholder: 请输入账号
+            - generic [ref=f2e346]:
+              - textbox "密码" [ref=f2e347]:
+                - /placeholder: 请输入密码
+              - button "Toggle password visibility" [ref=f2e348] [cursor=pointer]
+            - generic [ref=f2e350]:
+              - checkbox "我已阅读并同意" [ref=f2e351]
+              - checkbox [aria-hidden] [ref=f2e352]
+              - paragraph [ref=f2e353]:
+                - text: 我已阅读并同意
+                - link "服务条款" [ref=f2e354] [cursor=pointer]:
+                  - /url: /legal/terms?from=login
+                - text: 、
+                - link "隐私政策" [ref=f2e355] [cursor=pointer]:
+                  - /url: /legal/privacy?from=login
+                - text: 和
+                - link "产品服务协议" [ref=f2e356] [cursor=pointer]:
+                  - /url: /legal/service?from=login
+            - button "登录" [ref=f2e357] [cursor=pointer]
+            - button "忘记密码？" [ref=f2e358] [cursor=pointer]
+          - paragraph [ref=f2e359]: 账号需由管理员开通，不支持自行注册
+  - region "Notifications Alt+T":
+    - alert [ref=f2e361] [cursor=pointer]:
+      - generic [ref=f2e362]: 已登出
+      - progressbar [aria-hidden] [ref=f2e370]

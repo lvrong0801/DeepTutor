@@ -1,0 +1,94 @@
+- generic [ref=f21e2]:
+  - generic [ref=f21e5]:
+    - link "跳到主内容" [ref=f21e6] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f21e7]:
+      - generic [ref=f21e8]:
+        - link "京算词元工厂 京算词元工厂" [ref=f21e9] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f21e11]:
+            - generic [ref=f21e15]: 京
+          - generic [ref=f21e16]: 京算词元工厂
+        - navigation "站点导航" [ref=f21e17]:
+          - link "首页" [ref=f21e18] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f21e19] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f21e21]:
+          - generic [ref=f21e22]:
+            - button "消息" [ref=f21e23] [cursor=pointer]
+            - button "用户菜单" [ref=f21e27] [cursor=pointer]: jingsuan_lvrong@qa94294430
+          - button [aria-hidden]
+    - generic [ref=f21e28]:
+      - list [ref=f21e35]:
+        - listitem [ref=f21e36]:
+          - link "总览" [ref=f21e37] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f21e44]:
+          - link "模型广场" [ref=f21e45] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f21e50]:
+          - link "账户管理" [ref=f21e51] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f21e56]:
+          - link "API Key" [ref=f21e57] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f21e63]:
+        - main [ref=f21e65]:
+          - generic [ref=f21e67]:
+            - generic [ref=f21e68]:
+              - paragraph [ref=f21e71]: 下午好，QA子用户94294430
+              - paragraph [ref=f21e72]: 2026年11月10日 星期二
+            - generic [ref=f21e73]:
+              - generic [ref=f21e74]:
+                - heading "运营概览" [level=1] [ref=f21e75]
+                - paragraph [ref=f21e76]: 账户用量一览，查看余额、消耗趋势与近期调用。
+              - button "充值词元" [ref=f21e78] [cursor=pointer]
+            - heading "账户用量一览" [level=2] [ref=f21e80]
+            - generic [ref=f21e82]:
+              - generic [ref=f21e84]:
+                - paragraph [ref=f21e85]: 账户余额
+                - paragraph [ref=f21e86]: ¥0.00
+                - generic [ref=f21e87]: 额度充足
+              - generic [ref=f21e90]:
+                - paragraph [ref=f21e91]: 本月词元消耗
+                - paragraph [ref=f21e92]: "0"
+                - generic [ref=f21e93]: 较上月暂无可比数据
+              - generic [ref=f21e96]:
+                - paragraph [ref=f21e97]: 额度使用率
+                - paragraph [ref=f21e98]: 0.6%
+                - generic [ref=f21e99]: 剩余可用 99.4%
+              - generic [ref=f21e105]:
+                - paragraph [ref=f21e106]: 本月 API 调用次数
+                - paragraph [ref=f21e107]: "0"
+                - generic [ref=f21e108]: 较上月暂无可比数据
+            - generic [ref=f21e110]:
+              - generic [ref=f21e112]:
+                - generic [ref=f21e113]:
+                  - heading "词元消耗趋势" [level=3] [ref=f21e114]
+                  - combobox "趋势时间范围" [expanded] [ref=f21e115] [cursor=pointer]:
+                    - generic [ref=f21e116]: 近 30 天
+                  - listbox [ref=f21e151]:
+                    - group [ref=f21e152]:
+                      - option "近 30 天" [active] [selected] [ref=f21e153]
+                      - option "近 7 天" [ref=f21e155]
+                  - textbox [aria-hidden] [ref=f21e117]: 30d
+                - generic [ref=f21e120]:
+                  - paragraph [ref=f21e121]: 近 30 天暂无调用
+                  - paragraph [ref=f21e122]: 产生 API 调用后，这里会按天展示消耗趋势
+              - generic [ref=f21e124]:
+                - heading "资源调用分布" [level=3] [ref=f21e126]
+                - generic [ref=f21e129]:
+                  - paragraph [ref=f21e130]: 本月暂无模型调用
+                  - paragraph [ref=f21e131]: 按模型展示本月词元消耗占比
+            - generic [ref=f21e132]:
+              - generic [ref=f21e134]:
+                - heading "最近调用" [level=3] [ref=f21e136]
+                - generic [ref=f21e139]:
+                  - paragraph [ref=f21e140]: 暂无最近调用
+                  - paragraph [ref=f21e141]: 最近的 API 调用记录会展示在这里
+              - generic [ref=f21e143]:
+                - heading "待处理事项" [level=3] [ref=f21e145]
+                - paragraph [ref=f21e146]: 0 项
+                - paragraph [ref=f21e147]: 暂无待处理的告警或审核事项，一切正常。
+  - region "Notifications Alt+T"

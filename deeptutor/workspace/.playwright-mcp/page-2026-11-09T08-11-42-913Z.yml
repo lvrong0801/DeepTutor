@@ -1,0 +1,88 @@
+- generic [ref=f1e2]:
+  - generic [ref=f1e6]:
+    - link "跳到主内容" [ref=f1e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f1e8]:
+      - generic [ref=f1e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=f1e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f1e12]:
+            - generic [ref=f1e16]: 京
+          - generic [ref=f1e17]: 京算词元工厂
+        - navigation "站点导航" [ref=f1e18]:
+          - link "首页" [ref=f1e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f1e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f1e22]:
+          - generic [ref=f1e23]:
+            - button "消息" [ref=f1e24] [cursor=pointer]
+            - button "用户菜单" [ref=f1e28] [cursor=pointer]: jingsuan_lvrong
+          - button [aria-hidden]
+    - generic [ref=f1e29]:
+      - list [ref=f1e36]:
+        - listitem [ref=f1e37]:
+          - link "总览" [ref=f1e38] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f1e45]:
+          - link "模型广场" [ref=f1e46] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f1e51]:
+          - link "账户管理" [ref=f1e52] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f1e57]:
+          - link "API Key" [ref=f1e58] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f1e64]:
+        - main [ref=f1e259]:
+          - generic [ref=f1e261]:
+            - generic [ref=f1e262]:
+              - paragraph [ref=f1e265]: 下午好，测试
+              - paragraph [ref=f1e266]: 2026年11月9日 星期一
+            - generic [ref=f1e267]:
+              - heading "账户管理" [level=1] [ref=f1e268]
+              - paragraph [ref=f1e269]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f1e270]:
+              - tab "余额与充值" [ref=f1e271] [cursor=pointer]
+              - tab "账单流水" [ref=f1e272] [cursor=pointer]
+              - tab "订单管理" [selected] [ref=f1e273] [cursor=pointer]
+              - tab "企业与成员" [ref=f1e274] [cursor=pointer]
+              - tab "密码管理" [ref=f1e275] [cursor=pointer]
+              - tab "账号设置" [ref=f1e276] [cursor=pointer]
+            - generic [ref=f1e325]:
+              - generic [ref=f1e327]:
+                - paragraph [ref=f1e328]: 订单管理
+                - paragraph [ref=f1e329]: 展示本企业的充值订单。
+              - textbox "搜索订单号" [active] [ref=f1e332]: ENTR2026110100000345E2DC69
+              - paragraph [ref=f1e333]: 共 1 笔订单
+              - table [ref=f1e392]:
+                - rowgroup [ref=f1e393]:
+                  - row [ref=f1e394]:
+                    - columnheader "订单编号" [ref=f1e395]
+                    - columnheader "充值金额" [ref=f1e396]
+                    - columnheader "支付状态" [ref=f1e397]
+                    - columnheader "支付方式" [ref=f1e398]
+                    - columnheader "创建时间" [ref=f1e399]
+                    - columnheader "操作" [ref=f1e400]
+                - rowgroup [ref=f1e401]:
+                  - row [ref=f1e402]:
+                    - cell "ENTR2026110100000345E2DC69" [ref=f1e403]
+                    - cell "￥ 5000.00" [ref=f1e404]
+                    - cell "支付成功" [ref=f1e405]
+                    - cell "-" [ref=f1e406]
+                    - cell "2026-11-01 17:17:11" [ref=f1e407]
+                    - cell [ref=f1e408]:
+                      - button "查看" [ref=f1e409] [cursor=pointer]
+              - navigation "分页" [ref=f1e410]:
+                - paragraph [ref=f1e411]: 共1条
+                - generic [ref=f1e412]:
+                  - combobox "每页条数" [ref=f1e414]:
+                    - option "10 条/页" [selected]
+                    - option "20 条/页"
+                    - option "30 条/页"
+                    - option "50 条/页"
+                  - generic [ref=f1e415]:
+                    - button "上一页" [disabled]
+                    - button "第 1 页" [ref=f1e416] [cursor=pointer]: "1"
+                    - button "下一页" [disabled]
+  - region "Notifications Alt+T"

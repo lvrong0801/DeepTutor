@@ -1,0 +1,193 @@
+- generic [ref=f7e1]:
+  - generic [ref=f7e2]:
+    - generic [aria-hidden] [ref=f7e5]:
+      - link [ref=f7e6] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=f7e7]:
+        - generic [ref=f7e8]:
+          - link [ref=f7e9] [cursor=pointer]:
+            - /url: /
+            - img [ref=f7e11]:
+              - generic [ref=f7e15]: 京
+            - generic [ref=f7e16]: 京算词元工厂
+          - navigation [ref=f7e17]:
+            - link [ref=f7e18] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=f7e19] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=f7e21]:
+            - generic [ref=f7e22]:
+              - button [ref=f7e23] [cursor=pointer]
+              - button [ref=f7e28] [cursor=pointer]: jingsuan_lvrong
+            - button [aria-hidden]
+      - generic [ref=f7e29]:
+        - list [ref=f7e36]:
+          - listitem [ref=f7e37]:
+            - link [ref=f7e38] [cursor=pointer]:
+              - /url: /workspace/models
+              - generic [ref=f7e44]: 总览
+          - listitem [ref=f7e45]:
+            - link [ref=f7e46] [cursor=pointer]:
+              - /url: /plaza
+              - generic [ref=f7e50]: 模型广场
+          - listitem [ref=f7e51]:
+            - link [ref=f7e52] [cursor=pointer]:
+              - /url: /account
+              - generic [ref=f7e56]: 账户管理
+          - listitem [ref=f7e57]:
+            - link [ref=f7e58] [cursor=pointer]:
+              - /url: /api-keys
+              - generic [ref=f7e63]: API Key
+        - main [ref=f7e64]:
+          - main [ref=f7e66]:
+            - generic [ref=f7e68]:
+              - generic [ref=f7e69]:
+                - paragraph [ref=f7e72]: 下午好，测试
+                - paragraph [ref=f7e73]: 2026年11月11日 星期三
+              - generic [ref=f7e74]:
+                - heading [level=1] [ref=f7e75]: 账户管理
+                - paragraph [ref=f7e76]: 统一管理账户余额、账单流水、账号设置等。
+              - tablist [ref=f7e77]:
+                - tab [ref=f7e78] [cursor=pointer]: 余额与充值
+                - tab [ref=f7e79] [cursor=pointer]: 账单流水
+                - tab [ref=f7e80] [cursor=pointer]: 订单管理
+                - tab [selected] [ref=f7e81] [cursor=pointer]: 企业与成员
+                - tab [ref=f7e82] [cursor=pointer]: 密码管理
+                - tab [ref=f7e83] [cursor=pointer]: 账号设置
+              - generic [ref=f7e84]:
+                - generic [ref=f7e86]:
+                  - paragraph [ref=f7e87]: 企业与成员
+                  - paragraph [ref=f7e88]: 查看并管理本企业下的成员账号
+                - generic [ref=f7e89]:
+                  - generic [aria-hidden] [ref=f7e90]: 京
+                  - generic [ref=f7e91]:
+                    - paragraph [ref=f7e92]: 京算测试账号
+                    - generic [ref=f7e93]:
+                      - generic [ref=f7e94]: 企业账号：js_test
+                      - generic [ref=f7e95]: 已认证
+                - generic [ref=f7e99]:
+                  - textbox [ref=f7e101]:
+                    - /placeholder: 按展示名、用户名筛选
+                  - button [ref=f7e102] [cursor=pointer]: + 添加成员
+                - table [ref=f7e104]:
+                  - rowgroup [ref=f7e105]:
+                    - row [ref=f7e106]:
+                      - columnheader [ref=f7e107]: 成员
+                      - columnheader [ref=f7e108]: 登录用户名
+                      - columnheader [ref=f7e109]: 角色
+                      - columnheader [ref=f7e110]: 权限
+                      - columnheader [ref=f7e111]: 状态
+                      - columnheader [ref=f7e112]: 操作
+                  - rowgroup [ref=f7e113]:
+                    - row [ref=f7e114]:
+                      - cell [ref=f7e115]:
+                        - generic [ref=f7e116]:
+                          - paragraph [ref=f7e117]: 测试
+                          - generic [ref=f7e118]: 当前账号
+                        - paragraph [ref=f7e119]: jingsuan_lvrong
+                      - cell [ref=f7e120]: jingsuan_lvrong
+                      - cell [ref=f7e121]: 企业用户
+                      - cell [ref=f7e122]:
+                        - generic [ref=f7e123]:
+                          - generic [ref=f7e124]: 私有模型
+                          - generic [ref=f7e125]: 企业余额
+                          - generic [ref=f7e126]: API Key
+                      - cell [ref=f7e127]: 启用
+                      - cell [ref=f7e128]:
+                        - button [ref=f7e130] [cursor=pointer]: 查看
+                    - row [ref=f7e131]:
+                      - cell [ref=f7e132]:
+                        - paragraph [ref=f7e134]: QA编辑9387
+                        - paragraph [ref=f7e135]: lvrong
+                      - cell [ref=f7e136]: lvrong
+                      - cell [ref=f7e137]: 子用户
+                      - cell [ref=f7e138]:
+                        - generic [ref=f7e139]:
+                          - generic [ref=f7e140]: 企业余额
+                          - generic [ref=f7e141]: API Key
+                      - cell [ref=f7e142]: 禁用
+                      - cell [ref=f7e143]:
+                        - generic [ref=f7e144]:
+                          - button [ref=f7e145] [cursor=pointer]: 编辑
+                          - button [ref=f7e146] [cursor=pointer]: 查看
+                          - button [ref=f7e147] [cursor=pointer]: 启用
+                    - row [ref=f7e148]:
+                      - cell [ref=f7e149]:
+                        - paragraph [ref=f7e151]: zhangsan
+                        - paragraph [ref=f7e152]: jingsuan_lvrong@zhangsan
+                      - cell [ref=f7e153]: jingsuan_lvrong@zhangsan
+                      - cell [ref=f7e154]: 子用户
+                      - cell [ref=f7e155]:
+                        - generic [ref=f7e156]:
+                          - generic [ref=f7e157]: 私有模型
+                          - generic [ref=f7e158]: 企业余额
+                          - generic [ref=f7e159]: API Key
+                      - cell [ref=f7e160]: 禁用
+                      - cell [ref=f7e161]:
+                        - generic [ref=f7e162]:
+                          - button [ref=f7e163] [cursor=pointer]: 编辑
+                          - button [ref=f7e164] [cursor=pointer]: 查看
+                          - button [ref=f7e165] [cursor=pointer]: 启用
+                    - row [ref=f7e166]:
+                      - cell [ref=f7e167]:
+                        - paragraph [ref=f7e169]: QA子用户91586738
+                        - paragraph [ref=f7e170]: jingsuan_lvrong@qa91586738
+                      - cell [ref=f7e171]: jingsuan_lvrong@qa91586738
+                      - cell [ref=f7e172]: 子用户
+                      - cell [ref=f7e173]: —
+                      - cell [ref=f7e174]: 禁用
+                      - cell [ref=f7e175]:
+                        - generic [ref=f7e176]:
+                          - button [ref=f7e177] [cursor=pointer]: 编辑
+                          - button [ref=f7e178] [cursor=pointer]: 查看
+                          - button [ref=f7e179] [cursor=pointer]: 启用
+                    - row [ref=f7e180]:
+                      - cell [ref=f7e181]:
+                        - paragraph [ref=f7e183]: QA子用户94294365
+                        - paragraph [ref=f7e184]: jingsuan_lvrong@qa94294365
+                      - cell [ref=f7e185]: jingsuan_lvrong@qa94294365
+                      - cell [ref=f7e186]: 子用户
+                      - cell [ref=f7e187]: —
+                      - cell [ref=f7e188]: 启用
+                      - cell [ref=f7e189]:
+                        - generic [ref=f7e190]:
+                          - button [ref=f7e191] [cursor=pointer]: 编辑
+                          - button [ref=f7e192] [cursor=pointer]: 查看
+                          - button [ref=f7e193] [cursor=pointer]: 禁用
+                    - row [ref=f7e194]:
+                      - cell [ref=f7e195]:
+                        - paragraph [ref=f7e197]: QA子用户94294430
+                        - paragraph [ref=f7e198]: jingsuan_lvrong@qa94294430
+                      - cell [ref=f7e199]: jingsuan_lvrong@qa94294430
+                      - cell [ref=f7e200]: 子用户
+                      - cell [ref=f7e201]:
+                        - generic [ref=f7e202]:
+                          - generic [ref=f7e203]: 企业余额
+                          - generic [ref=f7e204]: API Key
+                      - cell [ref=f7e205]: 启用
+                      - cell [ref=f7e206]:
+                        - generic [ref=f7e207]:
+                          - button [ref=f7e208] [cursor=pointer]: 编辑
+                          - button [ref=f7e209] [cursor=pointer]: 查看
+                          - button [ref=f7e210] [cursor=pointer]: 禁用
+                - navigation [ref=f7e211]:
+                  - paragraph [ref=f7e212]: 共6条
+                  - generic [ref=f7e213]:
+                    - combobox [ref=f7e215]
+                    - generic [ref=f7e216]:
+                      - button [disabled]:
+                        - generic: 上一页
+                      - button [ref=f7e217] [cursor=pointer]: "1"
+                      - button [disabled]:
+                        - generic: 下一页
+    - region "Notifications Alt+T"
+  - alertdialog "启用" [ref=f7e221]:
+    - generic [ref=f7e222]:
+      - heading "启用" [level=2] [ref=f7e228]
+      - generic [ref=f7e229]: 启用后该成员需要重新登录。
+    - generic [ref=f7e230]:
+      - button "取消" [active] [ref=f7e231] [cursor=pointer]
+      - button "启用" [ref=f7e232] [cursor=pointer]

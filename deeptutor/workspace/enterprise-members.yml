@@ -1,0 +1,90 @@
+- generic [ref=f4e2]:
+  - generic [ref=f4e5]:
+    - link "跳到主内容" [ref=f4e6] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f4e7]:
+      - generic [ref=f4e8]:
+        - link "京算词元工厂 京算词元工厂" [ref=f4e9] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f4e11]:
+            - generic [ref=f4e15]: 京
+          - generic [ref=f4e16]: 京算词元工厂
+        - navigation "站点导航" [ref=f4e17]:
+          - link "首页" [ref=f4e18] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f4e19] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f4e21]:
+          - generic [ref=f4e22]:
+            - button "消息" [ref=f4e23] [cursor=pointer]
+            - button "用户菜单" [ref=f4e27] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=f4e28]:
+      - list [ref=f4e35]:
+        - listitem [ref=f4e36]:
+          - link "总览" [ref=f4e37] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f4e44]:
+          - link "模型广场" [ref=f4e45] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f4e50]:
+          - link "API Key" [ref=f4e51] [cursor=pointer]:
+            - /url: /api-keys
+        - listitem [ref=f4e57]:
+          - link "管理后台" [ref=f4e58] [cursor=pointer]:
+            - /url: /platform/operations
+      - main [ref=f4e71]:
+        - main [ref=f4e73]:
+          - generic [ref=f4e75]:
+            - generic [ref=f4e76]:
+              - paragraph [ref=f4e79]: 早上好，platform
+              - paragraph [ref=f4e80]: 2026年11月11日 星期三
+            - generic [ref=f4e81]:
+              - heading "账户管理" [level=1] [ref=f4e82]
+              - paragraph [ref=f4e83]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f4e84]:
+              - tab "余额与充值" [selected] [ref=f4e85] [cursor=pointer]
+              - tab "账单流水" [ref=f4e86] [cursor=pointer]
+              - tab "订单管理" [ref=f4e87] [cursor=pointer]
+              - tab "密码管理" [ref=f4e88] [cursor=pointer]
+              - tab "账号设置" [ref=f4e89] [cursor=pointer]
+            - generic [ref=f4e90]:
+              - generic [ref=f4e91]:
+                - generic [ref=f4e92]:
+                  - paragraph [ref=f4e95]: 可用余额
+                  - generic [ref=f4e96]:
+                    - paragraph [ref=f4e97]: ¥0.00
+                    - generic [ref=f4e98]: 正常
+                  - generic [ref=f4e99]: 额度已使用 0.0%
+                  - generic [ref=f4e104]:
+                    - paragraph [ref=f4e105]: 余额预警
+                    - paragraph [ref=f4e106]: 余额低于设定额度时提醒你。系统按该额度生效，暂不支持关闭。
+                  - generic [ref=f4e107]:
+                    - generic [ref=f4e108]:
+                      - generic [ref=f4e109]: 预警额度
+                      - spinbutton "预警额度" [ref=f4e110]: "1"
+                    - button "保存" [ref=f4e111] [cursor=pointer]
+                - generic [ref=f4e113]:
+                  - paragraph [ref=f4e114]: 快速充值
+                  - paragraph [ref=f4e115]: 充值后实时到账。可选套餐与支付方式以系统配置为准。
+                  - generic [ref=f4e116]:
+                    - combobox [disabled] [ref=f4e117]:
+                      - generic [ref=f4e118]: ¥10 Token
+                    - textbox [disabled] [aria-hidden] [ref=f4e119]: amount:10
+                    - button "立即充值" [disabled] [ref=f4e120] [cursor=pointer]
+              - generic [ref=f4e121]:
+                - paragraph [ref=f4e123]: 消费概览
+                - generic [ref=f4e124]:
+                  - generic [ref=f4e125]:
+                    - paragraph [ref=f4e126]: 本月词元消耗
+                    - paragraph [ref=f4e127]: "0"
+                  - generic [ref=f4e128]:
+                    - paragraph [ref=f4e129]: 上月词元消耗
+                    - paragraph [ref=f4e130]: "0"
+                  - generic [ref=f4e131]:
+                    - paragraph [ref=f4e132]: 本月 API 调用次数
+                    - paragraph [ref=f4e133]: "0"
+                  - generic [ref=f4e134]:
+                    - paragraph [ref=f4e135]: 上月 API 调用次数
+                    - paragraph [ref=f4e136]: "0"
+  - region "Notifications Alt+T"

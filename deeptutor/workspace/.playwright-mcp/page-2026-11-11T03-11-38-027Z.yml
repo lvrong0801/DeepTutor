@@ -1,0 +1,140 @@
+- generic [ref=f5e2]:
+  - generic [ref=f5e6]:
+    - link "跳到主内容" [ref=f5e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f5e8]:
+      - generic [ref=f5e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=f5e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f5e12]:
+            - generic [ref=f5e16]: 京
+          - generic [ref=f5e17]: 京算词元工厂
+        - navigation "站点导航" [ref=f5e18]:
+          - link "首页" [ref=f5e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f5e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f5e22]:
+          - generic [ref=f5e23]:
+            - button "消息" [ref=f5e24] [cursor=pointer]
+            - button "用户菜单" [ref=f5e29] [cursor=pointer]: jingsuan_lvrong
+          - button [aria-hidden]
+    - generic [ref=f5e30]:
+      - list [ref=f5e37]:
+        - listitem [ref=f5e38]:
+          - link "总览" [ref=f5e39] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f5e46]:
+          - link "模型广场" [ref=f5e47] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f5e52]:
+          - link "账户管理" [ref=f5e53] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f5e58]:
+          - link "API Key" [ref=f5e59] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f5e65]:
+        - main [ref=f5e67]:
+          - generic [ref=f5e69]:
+            - generic [ref=f5e70]:
+              - paragraph [ref=f5e73]: 早上好，测试
+              - paragraph [ref=f5e74]: 2026年11月11日 星期三
+            - generic [ref=f5e75]:
+              - generic [ref=f5e76]:
+                - heading "运营概览" [level=1] [ref=f5e77]
+                - paragraph [ref=f5e78]: 账户用量一览，查看余额、消耗趋势与近期调用。
+              - button "充值词元" [ref=f5e80] [cursor=pointer]
+            - heading "账户用量一览" [level=2] [ref=f5e82]
+            - generic [ref=f5e84]:
+              - generic [ref=f5e86]:
+                - paragraph [ref=f5e87]: 账户余额
+                - paragraph [ref=f5e88]: ¥1,049,656.59
+                - generic [ref=f5e89]: 额度充足
+              - generic [ref=f5e92]:
+                - paragraph [ref=f5e93]: 本月词元消耗
+                - paragraph [ref=f5e94]: 1215.34M
+                - generic [ref=f5e96]:
+                  - generic [ref=f5e97]: +170.7%
+                  - generic [ref=f5e98]: 较上月
+              - generic [ref=f5e100]:
+                - paragraph [ref=f5e101]: 额度使用率
+                - paragraph [ref=f5e102]: 0.6%
+                - generic [ref=f5e103]: 剩余可用 99.4%
+              - generic [ref=f5e109]:
+                - paragraph [ref=f5e110]: 本月 API 调用次数
+                - paragraph [ref=f5e111]: 352,300
+                - generic [ref=f5e113]:
+                  - generic [ref=f5e114]: +7978.4%
+                  - generic [ref=f5e115]: 较上月
+            - generic [ref=f5e116]:
+              - generic [ref=f5e118]:
+                - generic [ref=f5e119]:
+                  - heading "词元消耗趋势" [level=3] [ref=f5e120]
+                  - combobox "趋势时间范围" [ref=f5e121] [cursor=pointer]:
+                    - generic [ref=f5e122]: 近 30 天
+                  - textbox [aria-hidden] [ref=f5e123]: 30d
+                - generic [ref=f5e124]:
+                  - generic [ref=f5e125]:
+                    - generic [ref=f5e126]: 347.34M
+                    - generic [ref=f5e127]: 173.67M
+                    - generic [ref=f5e128]: "0"
+                  - generic [ref=f5e191]:
+                    - generic [ref=f5e192]: 10-13
+                    - generic [ref=f5e193]: 10-23
+                    - generic [ref=f5e194]: 11-01
+                    - generic [ref=f5e195]: 11-11
+              - generic [ref=f5e197]:
+                - heading "资源调用分布" [level=3] [ref=f5e199]
+                - generic [ref=f5e200]:
+                  - generic [ref=f5e201]: 1664.24M
+                  - generic [ref=f5e202]: 本月消耗
+                - list [ref=f5e203]:
+                  - listitem [ref=f5e204]:
+                    - generic [ref=f5e205]:
+                      - generic [ref=f5e206]: kimi-k3
+                      - generic [ref=f5e207]: 1610.28M · 96.76%
+                  - listitem [ref=f5e210]:
+                    - generic [ref=f5e211]:
+                      - generic [ref=f5e212]: glm-5.3
+                      - generic [ref=f5e213]: 27.24M · 1.64%
+                  - listitem [ref=f5e216]:
+                    - generic [ref=f5e217]:
+                      - generic [ref=f5e218]: deepseek-v4.1-flash
+                      - generic [ref=f5e219]: 26.73M · 1.61%
+            - generic [ref=f5e222]:
+              - generic [ref=f5e224]:
+                - heading "最近调用" [level=3] [ref=f5e226]
+                - list [ref=f5e227]:
+                  - listitem [ref=f5e228]:
+                    - generic [ref=f5e229]:
+                      - paragraph [ref=f5e230]: kimi-k3
+                      - generic [ref=f5e231]: chat_completion
+                    - generic [ref=f5e232]: 35.2KTokens
+                  - listitem [ref=f5e233]:
+                    - generic [ref=f5e234]:
+                      - paragraph [ref=f5e235]: kimi-k3
+                      - generic [ref=f5e236]: chat_completion
+                    - generic [ref=f5e237]: 34.3KTokens
+                  - listitem [ref=f5e238]:
+                    - generic [ref=f5e239]:
+                      - paragraph [ref=f5e240]: kimi-k3
+                      - generic [ref=f5e241]: chat_completion
+                    - generic [ref=f5e242]: 263KTokens
+                  - listitem [ref=f5e243]:
+                    - generic [ref=f5e244]:
+                      - paragraph [ref=f5e245]: kimi-k3
+                      - generic [ref=f5e246]: chat_completion
+                    - generic [ref=f5e247]: 2.8KTokens
+                  - listitem [ref=f5e248]:
+                    - generic [ref=f5e249]:
+                      - paragraph [ref=f5e250]: kimi-k3
+                      - generic [ref=f5e251]: chat_completion
+                    - generic [ref=f5e252]: 256KTokens
+              - generic [ref=f5e254]:
+                - heading "待处理事项" [level=3] [ref=f5e256]
+                - paragraph [ref=f5e257]: 0 项
+                - paragraph [ref=f5e258]: 暂无待处理的告警或审核事项，一切正常。
+  - region "Notifications Alt+T":
+    - alert [ref=f5e260] [cursor=pointer]:
+      - generic [ref=f5e261]: 欢迎回来！
+      - progressbar [aria-hidden] [ref=f5e269]

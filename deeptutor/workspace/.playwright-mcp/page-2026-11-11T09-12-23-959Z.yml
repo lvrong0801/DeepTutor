@@ -1,0 +1,147 @@
+- generic [ref=f1e1]:
+  - generic [ref=f1e2]:
+    - generic [aria-hidden] [ref=f1e6]:
+      - link [ref=f1e378] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=f1e8]:
+        - generic [ref=f1e9]:
+          - link [ref=f1e379] [cursor=pointer]:
+            - /url: /
+            - img [ref=f1e380]:
+              - generic [ref=f1e16]: 京
+            - generic [ref=f1e17]: 京算词元工厂
+          - navigation [ref=f1e381]:
+            - link [ref=f1e382] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=f1e383] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=f1e22]:
+            - generic [ref=f1e23]:
+              - button [ref=f1e384] [cursor=pointer]
+              - button [ref=f1e385] [cursor=pointer]: admin
+            - button [aria-hidden]
+      - generic [ref=f1e29]:
+        - list [ref=f1e36]:
+          - listitem [ref=f1e37]:
+            - link [ref=f1e386] [cursor=pointer]:
+              - /url: /workspace/models
+              - generic [ref=f1e44]: 总览
+          - listitem [ref=f1e45]:
+            - link [ref=f1e387] [cursor=pointer]:
+              - /url: /plaza
+              - generic [ref=f1e50]: 模型广场
+          - listitem [ref=f1e51]:
+            - link [ref=f1e388] [cursor=pointer]:
+              - /url: /api-keys
+              - generic [ref=f1e57]: API Key
+          - listitem [ref=f1e58]:
+            - link [ref=f1e389] [cursor=pointer]:
+              - /url: /platform/operations
+              - generic [ref=f1e71]: 管理后台
+        - main [ref=f1e72]:
+          - main [ref=f1e74]:
+            - generic [ref=f1e76]:
+              - generic [ref=f1e77]:
+                - paragraph [ref=f1e80]: 下午好，Admin User
+                - paragraph [ref=f1e81]: 2026年11月11日 星期三
+              - generic [ref=f1e83]:
+                - heading [level=1] [ref=f1e390]: API Key 管理
+                - paragraph [ref=f1e85]: API Key 用于验证接口调用身份。请勿在浏览器代码、公开仓库或客户端应用中暴露密钥。
+              - generic [ref=f1e86]:
+                - generic [ref=f1e88]:
+                  - paragraph [ref=f1e89]: 有效密钥
+                  - paragraph [ref=f1e331]: "1"
+                  - paragraph [ref=f1e91]: 可用于接口调用
+                - generic [ref=f1e93]:
+                  - paragraph [ref=f1e94]: 已停用
+                  - paragraph [ref=f1e332]: "0"
+                  - paragraph [ref=f1e96]: 不可用于接口调用
+                - generic [ref=f1e98]:
+                  - paragraph [ref=f1e99]: 限流规则
+                  - paragraph [ref=f1e100]: 600 RPM
+                  - paragraph [ref=f1e101]: 账号级别统一生效
+              - region [ref=f1e391]:
+                - generic [ref=f1e107]:
+                  - paragraph [ref=f1e108]: 接口调用校验说明
+                  - paragraph [ref=f1e109]: 每次调用均会校验 API Key 的有效状态、当前账号权限、企业账户余额和限流规则。校验不通过时，接口将拒绝请求并返回相应错误信息；余额欠费后不可继续使用。
+              - generic [ref=f1e110]:
+                - generic [ref=f1e111]:
+                  - generic [ref=f1e112]:
+                    - paragraph [ref=f1e113]: 密钥列表
+                    - paragraph [ref=f1e114]: 完整 Key 仅在创建成功时显示一次，后续仅保留脱敏形态。
+                  - textbox [ref=f1e392]:
+                    - /placeholder: 搜索 Key 名称
+                    - text: QA-子用户-Key-94294430
+                - table [ref=f1e339]:
+                  - rowgroup [ref=f1e340]:
+                    - row [ref=f1e393]:
+                      - columnheader [ref=f1e394]: Key 名称
+                      - columnheader [ref=f1e395]: 用户
+                      - columnheader [ref=f1e396]: 用户标签
+                      - columnheader [ref=f1e397]: 密钥（脱敏）
+                      - columnheader [ref=f1e398]: 创建时间
+                      - columnheader [ref=f1e399]: 状态
+                      - columnheader [ref=f1e400]: 最后使用时间
+                      - columnheader [ref=f1e401]: 操作
+                  - rowgroup [ref=f1e350]:
+                    - row [ref=f1e402]:
+                      - cell [ref=f1e403]:
+                        - paragraph [ref=f1e353]: QA-子用户-Key-94294430
+                      - cell [ref=f1e404]:
+                        - generic [ref=f1e355]:
+                          - generic [ref=f1e356]: QA子用户94294430
+                          - generic [ref=f1e358]: 企业：京算测试账号
+                      - cell [ref=f1e405]:
+                        - generic [ref=f1e361]: 企业子用户
+                      - cell [ref=f1e406]:
+                        - code [ref=f1e363]: sk-h**********xEI0
+                      - cell [ref=f1e407]: 2026-11-10 16:41
+                      - cell [ref=f1e408]:
+                        - generic [ref=f1e366]: 启用中
+                      - cell [ref=f1e409]: 1天前
+                      - cell [ref=f1e410]:
+                        - button [ref=f1e411] [cursor=pointer]: 查看
+                - navigation [ref=f1e412]:
+                  - paragraph [ref=f1e372]: 共1条
+                  - generic [ref=f1e373]:
+                    - combobox [ref=f1e413]
+                    - generic [ref=f1e376]:
+                      - button [disabled]:
+                        - generic: 上一页
+                      - button [ref=f1e414] [cursor=pointer]: "1"
+                      - button [disabled]:
+                        - generic: 下一页
+    - region "Notifications Alt+T"
+  - dialog "查看 API Key" [ref=f1e418]:
+    - generic [ref=f1e420]:
+      - generic [ref=f1e421]:
+        - heading "查看 API Key" [level=2] [ref=f1e422]
+        - paragraph [ref=f1e423]: 只读查看当前密钥信息，完整密钥不会再次展示。
+      - generic [ref=f1e424]: 详情
+    - generic [ref=f1e426]:
+      - generic [ref=f1e427]:
+        - heading "基本信息" [level=3] [ref=f1e428]
+        - paragraph [ref=f1e429]: 名称、状态与时间信息
+      - generic [ref=f1e430]:
+        - paragraph [ref=f1e431]: Key 名称
+        - generic [ref=f1e432]: QA-子用户-Key-94294430
+      - generic [ref=f1e433]:
+        - paragraph [ref=f1e434]: 密钥（脱敏）
+        - generic [ref=f1e435]: sk-h**********xEI0
+      - generic [ref=f1e436]:
+        - paragraph [ref=f1e437]: 状态
+        - generic [ref=f1e438]: 启用中
+      - generic [ref=f1e440]:
+        - paragraph [ref=f1e441]: 创建时间
+        - generic [ref=f1e442]: 2026-11-10 16:41
+      - generic [ref=f1e443]:
+        - paragraph [ref=f1e444]: 最后使用时间
+        - generic [ref=f1e445]: 1天前
+      - generic [ref=f1e446]:
+        - paragraph [ref=f1e447]: 过期时间
+        - generic [ref=f1e448]: 永不过期
+    - button "关闭" [active] [ref=f1e450] [cursor=pointer]
+    - button "Close" [ref=f1e451] [cursor=pointer]

@@ -1,0 +1,246 @@
+- generic [ref=f1e2]:
+  - generic [ref=f1e5]:
+    - link "跳到主内容" [ref=f1e6] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f1e7]:
+      - generic [ref=f1e8]:
+        - link "京算词元工厂 京算词元工厂" [ref=f1e9] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f1e11]:
+            - generic [ref=f1e15]: 京
+          - generic [ref=f1e16]: 京算词元工厂
+        - navigation "站点导航" [ref=f1e17]:
+          - link "首页" [ref=f1e18] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f1e19] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f1e21]:
+          - generic [ref=f1e22]:
+            - button "消息" [ref=f1e23] [cursor=pointer]
+            - button "用户菜单" [ref=f1e27] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=f1e28]:
+      - generic [ref=f1e31]:
+        - list [ref=f1e33]:
+          - listitem [ref=f1e34]:
+            - link "返回控制台" [ref=f1e35] [cursor=pointer]:
+              - /url: /workspace/models
+        - generic [ref=f1e41]:
+          - generic [ref=f1e42]: 运营管理后台
+          - list [ref=f1e43]:
+            - listitem [ref=f1e44]:
+              - link "运营仪表盘" [ref=f1e45] [cursor=pointer]:
+                - /url: /platform/operations
+            - listitem [ref=f1e50]:
+              - link "用户管理" [ref=f1e51] [cursor=pointer]:
+                - /url: /members
+            - listitem [ref=f1e58]:
+              - link "渠道管理" [ref=f1e59] [cursor=pointer]:
+                - /url: /providers
+            - listitem [ref=f1e65]:
+              - link "模型管理" [ref=f1e66] [cursor=pointer]:
+                - /url: /platform/models
+            - listitem [ref=f1e71]:
+              - link "账单管理" [ref=f1e72] [cursor=pointer]:
+                - /url: /platform/billing
+            - listitem [ref=f1e77]:
+              - link "订单管理" [ref=f1e78] [cursor=pointer]:
+                - /url: /orders
+            - listitem [ref=f1e83]:
+              - link "公告消息" [ref=f1e84] [cursor=pointer]:
+                - /url: /platform/announcements
+            - listitem [ref=f1e89]:
+              - link "系统日志" [ref=f1e90] [cursor=pointer]:
+                - /url: /activity/common
+      - main [ref=f1e95]:
+        - main [ref=f1e97]:
+          - generic [ref=f1e99]:
+            - generic [ref=f1e100]:
+              - paragraph [ref=f1e101]: 运营后台 / 用户管理
+              - heading "后台用户管理" [level=2] [ref=f1e104]
+              - generic [ref=f1e105]:
+                - paragraph [ref=f1e106]: 共 10 位企业用户 · 支持企业名称、企业编码查询
+                - generic [ref=f1e107]:
+                  - button "导出用户" [ref=f1e108] [cursor=pointer]
+                  - button "+ 添加用户" [ref=f1e109] [cursor=pointer]
+            - tablist "用户类型" [ref=f1e110]:
+              - tab "平台管理员" [ref=f1e111] [cursor=pointer]
+              - tab "企业用户" [active] [selected] [ref=f1e112] [cursor=pointer]
+            - generic [ref=f1e113]:
+              - generic [ref=f1e114]:
+                - textbox "搜索企业名称 / 企业编码" [ref=f1e167]
+                - generic [ref=f1e117]:
+                  - combobox "全部状态" [ref=f1e118] [cursor=pointer]
+                  - textbox [aria-hidden] [ref=f1e120]: all
+              - table [ref=f1e169]:
+                - rowgroup [ref=f1e170]:
+                  - row [ref=f1e171]:
+                    - columnheader "企业" [ref=f1e172]
+                    - columnheader "登录用户名" [ref=f1e173]
+                    - columnheader "注册时间" [ref=f1e174]
+                    - columnheader "状态" [ref=f1e175]
+                    - columnheader "操作" [ref=f1e176]
+                - rowgroup [ref=f1e177]:
+                  - row [ref=f1e178]:
+                    - cell [ref=f1e179]:
+                      - generic [ref=f1e180]:
+                        - button "展开子用户" [ref=f1e181] [cursor=pointer]
+                        - generic [ref=f1e184]:
+                          - paragraph [ref=f1e185]: QA启用验证企业1794386535
+                          - paragraph [ref=f1e186]: qa_en_1794386535
+                    - cell "qa_en_user_1794386535" [ref=f1e187]
+                    - cell "2026-11-11 16:42" [ref=f1e188]
+                    - cell "启用" [ref=f1e189]
+                    - cell [ref=f1e194]:
+                      - generic [ref=f1e195]:
+                        - button "编辑" [ref=f1e196] [cursor=pointer]
+                        - button "查看" [ref=f1e197] [cursor=pointer]
+                        - button "禁用" [ref=f1e198] [cursor=pointer]
+                  - row [ref=f1e199]:
+                    - cell [ref=f1e200]:
+                      - generic [ref=f1e201]:
+                        - button "展开子用户" [ref=f1e202] [cursor=pointer]
+                        - generic [ref=f1e205]:
+                          - paragraph [ref=f1e206]: QA启用验证企业
+                          - paragraph [ref=f1e207]: qa_enable_ent
+                    - cell "qa_enable_user" [ref=f1e208]
+                    - cell "2026-11-11 16:39" [ref=f1e209]
+                    - cell "启用" [ref=f1e210]
+                    - cell [ref=f1e215]:
+                      - generic [ref=f1e216]:
+                        - button "编辑" [ref=f1e217] [cursor=pointer]
+                        - button "查看" [ref=f1e218] [cursor=pointer]
+                        - button "禁用" [ref=f1e219] [cursor=pointer]
+                  - row [ref=f1e220]:
+                    - cell [ref=f1e221]:
+                      - generic [ref=f1e222]:
+                        - button "展开子用户" [ref=f1e223] [cursor=pointer]
+                        - generic [ref=f1e226]:
+                          - paragraph [ref=f1e227]: z001
+                          - paragraph [ref=f1e228]: z001
+                    - cell "z001" [ref=f1e229]
+                    - cell "2026-11-04 17:43" [ref=f1e230]
+                    - cell "启用" [ref=f1e231]
+                    - cell [ref=f1e236]:
+                      - generic [ref=f1e237]:
+                        - button "编辑" [ref=f1e238] [cursor=pointer]
+                        - button "查看" [ref=f1e239] [cursor=pointer]
+                        - button "禁用" [ref=f1e240] [cursor=pointer]
+                  - row [ref=f1e241]:
+                    - cell [ref=f1e242]:
+                      - generic [ref=f1e243]:
+                        - button "展开子用户" [ref=f1e244] [cursor=pointer]
+                        - generic [ref=f1e247]:
+                          - paragraph [ref=f1e248]: 测试企业1031B
+                          - paragraph [ref=f1e249]: ent20261031b
+                    - cell "ent_admin_1031b" [ref=f1e250]
+                    - cell "2026-10-31 11:17" [ref=f1e251]
+                    - cell "禁用" [ref=f1e252]
+                    - cell [ref=f1e256]:
+                      - generic [ref=f1e257]:
+                        - button "编辑" [ref=f1e258] [cursor=pointer]
+                        - button "查看" [ref=f1e259] [cursor=pointer]
+                        - button "启用" [ref=f1e260] [cursor=pointer]
+                  - row [ref=f1e261]:
+                    - cell [ref=f1e262]:
+                      - generic [ref=f1e263]:
+                        - button "展开子用户" [ref=f1e264] [cursor=pointer]
+                        - generic [ref=f1e267]:
+                          - paragraph [ref=f1e268]: 测试企业1031A
+                          - paragraph [ref=f1e269]: ent20261031a
+                    - cell "ent_admin_1031a" [ref=f1e270]
+                    - cell "2026-10-31 11:12" [ref=f1e271]
+                    - cell "禁用" [ref=f1e272]
+                    - cell [ref=f1e276]:
+                      - generic [ref=f1e277]:
+                        - button "编辑" [ref=f1e278] [cursor=pointer]
+                        - button "查看" [ref=f1e279] [cursor=pointer]
+                        - button "启用" [ref=f1e280] [cursor=pointer]
+                  - row [ref=f1e281]:
+                    - cell [ref=f1e282]:
+                      - generic [ref=f1e283]:
+                        - button "展开子用户" [ref=f1e284] [cursor=pointer]
+                        - generic [ref=f1e287]:
+                          - paragraph [ref=f1e288]: 重复编码首建企业_1793343270
+                          - paragraph [ref=f1e289]: dup_1793343270
+                    - cell "admin_1793343270" [ref=f1e290]
+                    - cell "2026-10-30 14:54" [ref=f1e291]
+                    - cell "禁用" [ref=f1e292]
+                    - cell [ref=f1e296]:
+                      - generic [ref=f1e297]:
+                        - button "编辑" [ref=f1e298] [cursor=pointer]
+                        - button "查看" [ref=f1e299] [cursor=pointer]
+                        - button "启用" [ref=f1e300] [cursor=pointer]
+                  - row [ref=f1e301]:
+                    - cell [ref=f1e302]:
+                      - generic [ref=f1e303]:
+                        - button "展开子用户" [ref=f1e304] [cursor=pointer]
+                        - generic [ref=f1e307]:
+                          - paragraph [ref=f1e308]: 探针重复企业
+                          - paragraph [ref=f1e309]: dup_probe_01
+                    - cell "dup_probe_admin_01" [ref=f1e310]
+                    - cell "2026-10-30 14:49" [ref=f1e311]
+                    - cell "禁用" [ref=f1e312]
+                    - cell [ref=f1e316]:
+                      - generic [ref=f1e317]:
+                        - button "编辑" [ref=f1e318] [cursor=pointer]
+                        - button "查看" [ref=f1e319] [cursor=pointer]
+                        - button "启用" [ref=f1e320] [cursor=pointer]
+                  - row [ref=f1e321]:
+                    - cell [ref=f1e322]:
+                      - generic [ref=f1e323]:
+                        - button "展开子用户" [ref=f1e324] [cursor=pointer]
+                        - generic [ref=f1e327]:
+                          - paragraph [ref=f1e328]: 京算测试账号
+                          - paragraph [ref=f1e329]: js_test
+                    - cell "jingsuan_lvrong" [ref=f1e330]
+                    - cell "2026-10-29 15:12" [ref=f1e331]
+                    - cell "启用" [ref=f1e332]
+                    - cell [ref=f1e337]:
+                      - generic [ref=f1e338]:
+                        - button "编辑" [ref=f1e339] [cursor=pointer]
+                        - button "查看" [ref=f1e340] [cursor=pointer]
+                        - button "禁用" [ref=f1e341] [cursor=pointer]
+                  - row [ref=f1e342]:
+                    - cell [ref=f1e343]:
+                      - generic [ref=f1e344]:
+                        - button "展开子用户" [ref=f1e345] [cursor=pointer]
+                        - generic [ref=f1e348]:
+                          - paragraph [ref=f1e349]: 京算测试2
+                          - paragraph [ref=f1e350]: js002
+                    - cell "jscs2" [ref=f1e351]
+                    - cell "2026-10-29 10:46" [ref=f1e352]
+                    - cell "启用" [ref=f1e353]
+                    - cell [ref=f1e358]:
+                      - generic [ref=f1e359]:
+                        - button "编辑" [ref=f1e360] [cursor=pointer]
+                        - button "查看" [ref=f1e361] [cursor=pointer]
+                        - button "禁用" [ref=f1e362] [cursor=pointer]
+                  - row [ref=f1e363]:
+                    - cell [ref=f1e364]:
+                      - generic [ref=f1e365]:
+                        - button "展开子用户" [ref=f1e366] [cursor=pointer]
+                        - generic [ref=f1e369]:
+                          - paragraph [ref=f1e370]: 京算测试1
+                          - paragraph [ref=f1e371]: js0001
+                    - cell "jscs1" [ref=f1e372]
+                    - cell "2026-10-29 10:37" [ref=f1e373]
+                    - cell "启用" [ref=f1e374]
+                    - cell [ref=f1e379]:
+                      - generic [ref=f1e380]:
+                        - button "编辑" [ref=f1e381] [cursor=pointer]
+                        - button "查看" [ref=f1e382] [cursor=pointer]
+                        - button "禁用" [ref=f1e383] [cursor=pointer]
+              - navigation "分页" [ref=f1e384]:
+                - paragraph [ref=f1e385]: 共10条
+                - generic [ref=f1e386]:
+                  - combobox "每页条数" [ref=f1e388]:
+                    - option "10 条/页" [selected]
+                    - option "20 条/页"
+                    - option "30 条/页"
+                    - option "50 条/页"
+                  - generic [ref=f1e389]:
+                    - button "上一页" [disabled]
+                    - button "第 1 页" [ref=f1e390] [cursor=pointer]: "1"
+                    - button "下一页" [disabled]
+  - region "Notifications Alt+T"

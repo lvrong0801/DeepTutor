@@ -1,0 +1,161 @@
+- generic [ref=f1e1]:
+  - generic [ref=f1e2]:
+    - generic [aria-hidden] [ref=f1e5]:
+      - link [ref=f1e1047] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=f1e7]:
+        - generic [ref=f1e8]:
+          - link [ref=f1e1048] [cursor=pointer]:
+            - /url: /
+            - img [ref=f1e1049]:
+              - generic [ref=f1e15]: 京
+            - generic [ref=f1e16]: 京算词元工厂
+          - navigation [ref=f1e1050]:
+            - link [ref=f1e1051] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=f1e1052] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=f1e21]:
+            - generic [ref=f1e22]:
+              - button [ref=f1e1053] [cursor=pointer]
+              - button [ref=f1e1054] [cursor=pointer]: platform
+            - button [aria-hidden]
+      - generic [ref=f1e28]:
+        - list [ref=f1e35]:
+          - listitem [ref=f1e36]:
+            - link [ref=f1e1055] [cursor=pointer]:
+              - /url: /workspace/models
+              - generic [ref=f1e43]: 总览
+          - listitem [ref=f1e44]:
+            - link [ref=f1e1056] [cursor=pointer]:
+              - /url: /plaza
+              - generic [ref=f1e49]: 模型广场
+          - listitem [ref=f1e50]:
+            - link [ref=f1e1057] [cursor=pointer]:
+              - /url: /api-keys
+              - generic [ref=f1e56]: API Key
+          - listitem [ref=f1e57]:
+            - link [ref=f1e1058] [cursor=pointer]:
+              - /url: /platform/operations
+              - generic [ref=f1e70]: 管理后台
+        - main [ref=f1e71]:
+          - main [ref=f1e73]:
+            - generic [ref=f1e907]:
+              - generic [ref=f1e908]:
+                - paragraph [ref=f1e911]: 下午好，platform
+                - paragraph [ref=f1e912]: 2026年11月11日 星期三
+              - generic [ref=f1e913]:
+                - generic [ref=f1e914]:
+                  - heading [level=1] [ref=f1e1059]: 模型广场
+                  - paragraph [ref=f1e916]: 兼容 OpenAI / Claude 接口规范，开箱即用
+                - button [expanded] [ref=f1e1060] [cursor=pointer]: 托管私有模型
+              - generic [ref=f1e919]:
+                - tablist [ref=f1e1061]:
+                  - tab [selected] [ref=f1e1062] [cursor=pointer]: 全部模型4
+                  - tab [ref=f1e1063] [cursor=pointer]: 文本对话4
+                  - tab [ref=f1e1064] [cursor=pointer]: 代码生成4
+                  - tab [ref=f1e1065] [cursor=pointer]: 大语言模型4
+                  - tab [ref=f1e1066] [cursor=pointer]: 生图大模型0
+                  - tab [ref=f1e1067] [cursor=pointer]: 视频大模型1
+                  - tab [ref=f1e1068] [cursor=pointer]: 向量模型0
+                  - tab [ref=f1e1069] [cursor=pointer]: 多态模型2
+                  - tab [ref=f1e1070] [cursor=pointer]: 语音模型0
+                - generic [ref=f1e930]:
+                  - searchbox [ref=f1e1071]
+                  - combobox [ref=f1e1072] [cursor=pointer]:
+                    - generic [ref=f1e934]: 端点类型
+                  - textbox [aria-hidden] [ref=f1e935]: all
+                  - combobox [ref=f1e1073] [cursor=pointer]:
+                    - generic [ref=f1e937]: 模型大小
+                  - textbox [aria-hidden] [ref=f1e938]: all
+                  - combobox [ref=f1e1074] [cursor=pointer]:
+                    - generic [ref=f1e940]: 模型提供方
+                  - textbox [aria-hidden] [ref=f1e941]: all
+                  - button [ref=f1e1075] [cursor=pointer]: 价格从高到低
+              - generic [ref=f1e943]:
+                - paragraph [ref=f1e944]: 共 4 个模型
+                - generic [ref=f1e946]:
+                  - generic [ref=f1e947]:
+                    - button [ref=f1e1076] [cursor=pointer]:
+                      - generic [ref=f1e949]:
+                        - generic [ref=f1e953]:
+                          - generic [ref=f1e954]:
+                            - heading [level=3] [ref=f1e1077]: kimi-k3
+                            - button [ref=f1e1078]
+                          - paragraph [ref=f1e960]: Moonshot AI · 1M 上下文
+                        - generic [ref=f1e961]: 已上线
+                      - generic [ref=f1e962]:
+                        - generic [ref=f1e963]: 文本对话
+                        - generic [ref=f1e964]: 代码生成
+                        - generic [ref=f1e965]: 大语言模型
+                      - generic [ref=f1e966]:
+                        - generic [ref=f1e967]: 输入 ¥20 / 百万词元
+                        - generic [ref=f1e968]: 体验模型
+                    - button [ref=f1e1079] [cursor=pointer]:
+                      - generic [ref=f1e972]:
+                        - generic [ref=f1e976]:
+                          - generic [ref=f1e977]:
+                            - heading [level=3] [ref=f1e1080]: glm-5.3
+                            - button [ref=f1e1081]
+                          - paragraph [ref=f1e983]: Z.AI · 1M 上下文
+                        - generic [ref=f1e984]: 已上线
+                      - generic [ref=f1e985]:
+                        - generic [ref=f1e986]: 文本对话
+                        - generic [ref=f1e987]: 代码生成
+                        - generic [ref=f1e988]: 大语言模型
+                      - generic [ref=f1e989]:
+                        - generic [ref=f1e990]: 输入 ¥8.00 / 百万词元
+                        - generic [ref=f1e991]: 体验模型
+                    - button [ref=f1e1082] [cursor=pointer]:
+                      - generic [ref=f1e995]:
+                        - generic [ref=f1e999]:
+                          - generic [ref=f1e1000]:
+                            - heading [level=3] [ref=f1e1083]: deepseek-v4.1-flash
+                            - button [ref=f1e1084]
+                          - paragraph [ref=f1e1006]: DeepSeek · 256K 上下文
+                        - generic [ref=f1e1007]: 已上线
+                      - generic [ref=f1e1008]:
+                        - generic [ref=f1e1009]: 文本对话
+                        - generic [ref=f1e1010]: 代码生成
+                        - generic [ref=f1e1011]: 大语言模型
+                      - generic [ref=f1e1012]:
+                        - generic [ref=f1e1013]: 输入 ¥2.00 / 百万词元
+                        - generic [ref=f1e1014]: 体验模型
+                    - button [ref=f1e1085] [cursor=pointer]:
+                      - generic [ref=f1e1018]:
+                        - generic [ref=f1e1022]:
+                          - generic [ref=f1e1023]:
+                            - heading [level=3] [ref=f1e1086]: Qwen3.8-27B
+                            - button [ref=f1e1087]
+                          - paragraph [ref=f1e1029]: Alibaba · 256K 上下文
+                        - generic [ref=f1e1030]: 已上线
+                      - generic [ref=f1e1031]:
+                        - generic [ref=f1e1032]: 文本对话
+                        - generic [ref=f1e1033]: 代码生成
+                        - generic [ref=f1e1034]: 大语言模型
+                      - generic [ref=f1e1035]:
+                        - generic [ref=f1e1036]: 输入 ¥0.40 / 百万词元
+                        - generic [ref=f1e1037]: 体验模型
+                  - navigation [ref=f1e1088]:
+                    - paragraph [ref=f1e1041]: 共4条
+                    - generic [ref=f1e1042]:
+                      - combobox [ref=f1e1089]
+                      - generic [ref=f1e1045]:
+                        - button [disabled]:
+                          - generic: 上一页
+                        - button [ref=f1e1090] [cursor=pointer]: "1"
+                        - button [disabled]:
+                          - generic: 下一页
+    - region "Notifications Alt+T"
+  - dialog "托管私有模型" [ref=f1e1094]:
+    - generic [ref=f1e1095]:
+      - heading "托管私有模型" [level=2] [ref=f1e1096]
+      - paragraph [ref=f1e1097]: 私有模型托管暂未开放，当前仅可预览上传流程。
+    - button [active] [ref=f1e1098] [cursor=pointer]:
+      - paragraph [ref=f1e1102]: 拖拽模型文件至此，或点击选择
+      - paragraph [ref=f1e1103]: 支持 Safetensors / GGUF，单文件不超过 50GB
+    - button "确认并上传" [ref=f1e1105] [cursor=pointer]
+    - button "Close" [ref=f1e1106] [cursor=pointer]

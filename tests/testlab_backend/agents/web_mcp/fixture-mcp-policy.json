@@ -1,0 +1,12 @@
+[
+  {
+    "serverName": "playwright",
+    "enabledTools": [
+      "browser_navigate",
+      "browser_close"
+    ],
+    "disabledTools": [
+      "browser_close"
+    ]
+  }
+]

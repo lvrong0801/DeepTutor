@@ -1,0 +1,290 @@
+- generic [ref=e1]:
+  - generic [ref=e2]:
+    - generic [aria-hidden] [ref=e5]:
+      - link [ref=e497] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=e7]:
+        - generic [ref=e8]:
+          - link [ref=e498] [cursor=pointer]:
+            - /url: /
+            - img [ref=e499]:
+              - generic [ref=e15]: 京
+            - generic [ref=e16]: 京算词元工厂
+          - navigation [ref=e500]:
+            - link [ref=e501] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=e502] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=e21]:
+            - generic [ref=e22]:
+              - button [ref=e503] [cursor=pointer]
+              - button [ref=e504] [cursor=pointer]: platform
+            - button [aria-hidden]
+      - generic [ref=e28]:
+        - list [ref=e35]:
+          - listitem [ref=e36]:
+            - link [ref=e505] [cursor=pointer]:
+              - /url: /workspace/models
+              - generic [ref=e43]: 总览
+          - listitem [ref=e44]:
+            - link [ref=e506] [cursor=pointer]:
+              - /url: /plaza
+              - generic [ref=e49]: 模型广场
+          - listitem [ref=e50]:
+            - link [ref=e507] [cursor=pointer]:
+              - /url: /api-keys
+              - generic [ref=e56]: API Key
+          - listitem [ref=e57]:
+            - link [ref=e508] [cursor=pointer]:
+              - /url: /platform/operations
+              - generic [ref=e70]: 管理后台
+        - main [ref=e71]:
+          - main [ref=e240]:
+            - generic [ref=e242]:
+              - generic [ref=e243]:
+                - paragraph [ref=e246]: 下午好，platform
+                - paragraph [ref=e247]: 2026年11月11日 星期三
+              - generic [ref=e249]:
+                - heading [level=1] [ref=e509]: API Key 管理
+                - paragraph [ref=e251]: API Key 用于验证接口调用身份。请勿在浏览器代码、公开仓库或客户端应用中暴露密钥。
+              - generic [ref=e252]:
+                - generic [ref=e254]:
+                  - paragraph [ref=e255]: 有效密钥
+                  - paragraph [ref=e256]: "10"
+                  - paragraph [ref=e257]: 可用于接口调用
+                - generic [ref=e259]:
+                  - paragraph [ref=e260]: 已停用
+                  - paragraph [ref=e261]: "4"
+                  - paragraph [ref=e262]: 不可用于接口调用
+                - generic [ref=e264]:
+                  - paragraph [ref=e265]: 限流规则
+                  - paragraph [ref=e266]: 600 RPM
+                  - paragraph [ref=e267]: 账号级别统一生效
+              - region [ref=e510]:
+                - generic [ref=e273]:
+                  - paragraph [ref=e274]: 接口调用校验说明
+                  - paragraph [ref=e275]: 每次调用均会校验 API Key 的有效状态、当前账号权限、企业账户余额和限流规则。校验不通过时，接口将拒绝请求并返回相应错误信息；余额欠费后不可继续使用。
+              - generic [ref=e276]:
+                - generic [ref=e277]:
+                  - generic [ref=e278]:
+                    - paragraph [ref=e279]: 密钥列表
+                    - paragraph [ref=e280]: 完整 Key 仅在创建成功时显示一次，后续仅保留脱敏形态。
+                  - textbox [ref=e511]:
+                    - /placeholder: 搜索 Key 名称
+                - table [ref=e284]:
+                  - rowgroup [ref=e285]:
+                    - row [ref=e512]:
+                      - columnheader [ref=e513]: Key 名称
+                      - columnheader [ref=e514]: 用户
+                      - columnheader [ref=e515]: 用户标签
+                      - columnheader [ref=e516]: 密钥（脱敏）
+                      - columnheader [ref=e517]: 创建时间
+                      - columnheader [ref=e518]: 状态
+                      - columnheader [ref=e519]: 最后使用时间
+                      - columnheader [ref=e520]: 操作
+                  - rowgroup [ref=e295]:
+                    - row [ref=e521]:
+                      - cell [ref=e522]:
+                        - paragraph [ref=e298]: QA-临时-待禁用-1794300605
+                      - cell [ref=e523]:
+                        - generic [ref=e300]:
+                          - generic [ref=e301]: QA子用户94294430
+                          - generic [ref=e303]: 企业：京算测试账号
+                      - cell [ref=e524]:
+                        - generic [ref=e306]: 企业子用户
+                      - cell [ref=e525]:
+                        - code [ref=e308]: sk-k**********GUZx
+                      - cell [ref=e526]: 2026-11-10 16:50
+                      - cell [ref=e527]:
+                        - generic [ref=e311]: 已禁用
+                      - cell [ref=e528]: 1天前
+                      - cell [ref=e529]:
+                        - button [ref=e530] [cursor=pointer]: 查看
+                    - row [ref=e531]:
+                      - cell [ref=e532]:
+                        - paragraph [ref=e318]: QA-临时-待禁用
+                      - cell [ref=e533]:
+                        - generic [ref=e320]:
+                          - generic [ref=e321]: QA子用户94294430
+                          - generic [ref=e323]: 企业：京算测试账号
+                      - cell [ref=e534]:
+                        - generic [ref=e326]: 企业子用户
+                      - cell [ref=e535]:
+                        - code [ref=e328]: sk-V**********PDWD
+                      - cell [ref=e536]: 2026-11-10 16:46
+                      - cell [ref=e537]:
+                        - generic [ref=e331]: 已禁用
+                      - cell [ref=e538]: 1天前
+                      - cell [ref=e539]:
+                        - button [ref=e540] [cursor=pointer]: 查看
+                    - row [ref=e541]:
+                      - cell [ref=e542]:
+                        - paragraph [ref=e338]: QA-临时-待禁用
+                      - cell [ref=e543]:
+                        - generic [ref=e340]:
+                          - generic [ref=e341]: QA子用户94294430
+                          - generic [ref=e343]: 企业：京算测试账号
+                      - cell [ref=e544]:
+                        - generic [ref=e346]: 企业子用户
+                      - cell [ref=e545]:
+                        - code [ref=e348]: sk-g**********FYva
+                      - cell [ref=e546]: 2026-11-10 16:42
+                      - cell [ref=e547]:
+                        - generic [ref=e351]: 已禁用
+                      - cell [ref=e548]: 1天前
+                      - cell [ref=e549]:
+                        - button [ref=e550] [cursor=pointer]: 查看
+                    - row [ref=e551]:
+                      - cell [ref=e552]:
+                        - paragraph [ref=e358]: QA-子用户-Key-94294430
+                      - cell [ref=e553]:
+                        - generic [ref=e360]:
+                          - generic [ref=e361]: QA子用户94294430
+                          - generic [ref=e363]: 企业：京算测试账号
+                      - cell [ref=e554]:
+                        - generic [ref=e366]: 企业子用户
+                      - cell [ref=e555]:
+                        - code [ref=e368]: sk-h**********xEI0
+                      - cell [ref=e556]: 2026-11-10 16:41
+                      - cell [ref=e557]:
+                        - generic [ref=e371]: 启用中
+                      - cell [ref=e558]: 1天前
+                      - cell [ref=e559]:
+                        - button [ref=e560] [cursor=pointer]: 查看
+                    - row [ref=e561]:
+                      - cell [ref=e562]:
+                        - paragraph [ref=e378]: 测试
+                      - cell [ref=e563]:
+                        - generic [ref=e380]: 京算测试2
+                      - cell [ref=e564]:
+                        - generic [ref=e384]: 企业用户
+                      - cell [ref=e565]:
+                        - code [ref=e386]: sk-o**********3B0c
+                      - cell [ref=e566]: 2026-11-10 14:09
+                      - cell [ref=e567]:
+                        - generic [ref=e389]: 启用中
+                      - cell [ref=e568]: 1天前
+                      - cell [ref=e569]:
+                        - button [ref=e570] [cursor=pointer]: 查看
+                    - row [ref=e571]:
+                      - cell [ref=e572]:
+                        - paragraph [ref=e396]: qoder
+                      - cell [ref=e573]:
+                        - generic [ref=e398]: 测试
+                      - cell [ref=e574]:
+                        - generic [ref=e402]: 企业用户
+                      - cell [ref=e575]:
+                        - code [ref=e404]: sk-G**********f48f
+                      - cell [ref=e576]: 2026-11-10 09:58
+                      - cell [ref=e577]:
+                        - generic [ref=e407]: 启用中
+                      - cell [ref=e578]: 30分钟前
+                      - cell [ref=e579]:
+                        - button [ref=e580] [cursor=pointer]: 查看
+                    - row [ref=e581]:
+                      - cell [ref=e582]:
+                        - paragraph [ref=e414]: "1105"
+                      - cell [ref=e583]:
+                        - generic [ref=e416]:
+                          - generic [ref=e417]: QA编辑9387
+                          - generic [ref=e419]: 企业：京算测试账号
+                      - cell [ref=e584]:
+                        - generic [ref=e422]: 企业子用户
+                      - cell [ref=e585]:
+                        - code [ref=e424]: sk-x**********Hy1R
+                      - cell [ref=e586]: 2026-11-05 15:16
+                      - cell [ref=e587]:
+                        - generic [ref=e427]: 启用中
+                      - cell [ref=e588]: 2天前
+                      - cell [ref=e589]:
+                        - button [ref=e590] [cursor=pointer]: 查看
+                    - row [ref=e591]:
+                      - cell [ref=e592]:
+                        - paragraph [ref=e434]: 测试
+                      - cell [ref=e593]:
+                        - generic [ref=e436]: 京算测试2
+                      - cell [ref=e594]:
+                        - generic [ref=e440]: 企业用户
+                      - cell [ref=e595]:
+                        - code [ref=e442]: sk-N**********gmTF
+                      - cell [ref=e596]: 2026-11-02 17:28
+                      - cell [ref=e597]:
+                        - generic [ref=e445]: 启用中
+                      - cell [ref=e598]: 9天前
+                      - cell [ref=e599]:
+                        - button [ref=e600] [cursor=pointer]: 查看
+                    - row [ref=e601]:
+                      - cell [ref=e602]:
+                        - paragraph [ref=e452]: test
+                      - cell [ref=e603]:
+                        - generic [ref=e454]: 测试
+                      - cell [ref=e604]:
+                        - generic [ref=e458]: 企业用户
+                      - cell [ref=e605]:
+                        - code [ref=e460]: sk-F**********Pa7M
+                      - cell [ref=e606]: 2026-10-30 19:30
+                      - cell [ref=e607]:
+                        - generic [ref=e463]: 启用中
+                      - cell [ref=e608]: 12天前
+                      - cell [ref=e609]:
+                        - button [ref=e610] [cursor=pointer]: 查看
+                    - row [ref=e611]:
+                      - cell [ref=e612]:
+                        - paragraph [ref=e470]: 测试-update
+                      - cell [ref=e613]:
+                        - generic [ref=e472]: 测试
+                      - cell [ref=e614]:
+                        - generic [ref=e476]: 企业用户
+                      - cell [ref=e615]:
+                        - code [ref=e478]: sk-n**********Ok5V
+                      - cell [ref=e616]: 2026-10-29 16:25
+                      - cell [ref=e617]:
+                        - generic [ref=e481]: 已禁用
+                      - cell [ref=e618]: 13天前
+                      - cell [ref=e619]:
+                        - button [ref=e620] [cursor=pointer]: 查看
+                - navigation [ref=e621]:
+                  - paragraph [ref=e488]: 共14条
+                  - generic [ref=e489]:
+                    - combobox [ref=e622]
+                    - generic [ref=e492]:
+                      - button [disabled]:
+                        - generic: 上一页
+                      - button [ref=e623] [cursor=pointer]: "1"
+                      - button [ref=e624] [cursor=pointer]: "2"
+                      - button [ref=e625] [cursor=pointer]:
+                        - generic [ref=e496]: 下一页
+    - region "Notifications Alt+T"
+  - dialog "查看 API Key" [ref=e629]:
+    - generic [ref=e631]:
+      - generic [ref=e632]:
+        - heading "查看 API Key" [level=2] [ref=e633]
+        - paragraph [ref=e634]: 只读查看当前密钥信息，完整密钥不会再次展示。
+      - generic [ref=e635]: 详情
+    - generic [ref=e637]:
+      - generic [ref=e638]:
+        - heading "基本信息" [level=3] [ref=e639]
+        - paragraph [ref=e640]: 名称、状态与时间信息
+      - generic [ref=e641]:
+        - paragraph [ref=e642]: Key 名称
+        - generic [ref=e643]: QA-临时-待禁用-1794300605
+      - generic [ref=e644]:
+        - paragraph [ref=e645]: 密钥（脱敏）
+        - generic [ref=e646]: sk-k**********GUZx
+      - generic [ref=e647]:
+        - paragraph [ref=e648]: 状态
+        - generic [ref=e649]: 已禁用
+      - generic [ref=e651]:
+        - paragraph [ref=e652]: 创建时间
+        - generic [ref=e653]: 2026-11-10 16:50
+      - generic [ref=e654]:
+        - paragraph [ref=e655]: 最后使用时间
+        - generic [ref=e656]: 1天前
+      - generic [ref=e657]:
+        - paragraph [ref=e658]: 过期时间
+        - generic [ref=e659]: 永不过期
+    - button "关闭" [active] [ref=e661] [cursor=pointer]
+    - button "Close" [ref=e662] [cursor=pointer]

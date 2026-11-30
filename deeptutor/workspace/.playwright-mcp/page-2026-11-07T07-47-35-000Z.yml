@@ -1,0 +1,48 @@
+- generic [ref=e2]:
+  - generic [ref=e6]:
+    - banner [ref=e7]:
+      - link "返回首页" [ref=e9] [cursor=pointer]:
+        - /url: /
+        - generic [ref=e11]: 京算词元工厂
+    - main [ref=e12]:
+      - generic [ref=e13]:
+        - generic [ref=e14]:
+          - heading "北京国资护航，首家国资词元工厂" [level=1] [ref=e15]
+          - paragraph [ref=e16]: 北京首家国资背景词元工厂，为央国企、科技企业等提供稳定全栈词元服务。
+          - list [ref=e17]:
+            - listitem [ref=e18]: 采用 PD 分离技术优化调度
+            - listitem [ref=e21]: 支持全场景定制部署
+            - listitem [ref=e24]: 严守最高安全合规标准
+        - generic [ref=e28]:
+          - heading "欢迎访问控制台" [level=2] [ref=e29]
+          - paragraph [ref=e30]: 登录后管理模型、算力与企业资源
+          - paragraph [ref=e31]: 账号登录
+          - generic [ref=e33]:
+            - textbox "账号" [ref=e36]:
+              - /placeholder: 请输入账号
+              - text: jingsuan_lvrong
+            - generic [ref=e39]:
+              - textbox "密码" [ref=e40]:
+                - /placeholder: 请输入密码
+                - text: lr5576479
+              - button "Toggle password visibility" [ref=e41] [cursor=pointer]
+            - generic [ref=e43]:
+              - checkbox "我已阅读并同意" [checked] [ref=e44]
+              - checkbox [checked] [aria-hidden] [ref=e45]
+              - paragraph [ref=e46]:
+                - text: 我已阅读并同意
+                - link "服务条款" [ref=e47] [cursor=pointer]:
+                  - /url: /legal/terms?from=login
+                - text: 、
+                - link "隐私政策" [ref=e48] [cursor=pointer]:
+                  - /url: /legal/privacy?from=login
+                - text: 和
+                - link "产品服务协议" [ref=e49] [cursor=pointer]:
+                  - /url: /legal/service?from=login
+            - button "登录" [ref=e50] [cursor=pointer]
+            - button "忘记密码？" [ref=e51] [cursor=pointer]
+          - paragraph [ref=e52]: 账号需由管理员开通，不支持自行注册
+  - region "Notifications Alt+T":
+    - alert [ref=e57] [cursor=pointer]:
+      - generic [ref=e58]: 欢迎回来！
+      - progressbar [aria-hidden] [ref=e66]

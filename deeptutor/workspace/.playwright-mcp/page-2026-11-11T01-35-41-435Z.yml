@@ -1,0 +1,183 @@
+- generic [ref=f3e1]:
+  - generic [ref=f3e2]:
+    - generic [aria-hidden] [ref=f3e5]:
+      - link [ref=f3e167] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=f3e7]:
+        - generic [ref=f3e8]:
+          - link [ref=f3e168] [cursor=pointer]:
+            - /url: /
+            - img [ref=f3e169]:
+              - generic [ref=f3e15]: 京
+            - generic [ref=f3e16]: 京算词元工厂
+          - navigation [ref=f3e170]:
+            - link [ref=f3e171] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=f3e172] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=f3e21]:
+            - generic [ref=f3e22]:
+              - button [ref=f3e173] [cursor=pointer]
+              - button [ref=f3e174] [cursor=pointer]: platform
+            - button [aria-hidden]
+      - generic [ref=f3e28]:
+        - generic [ref=f3e31]:
+          - list [ref=f3e33]:
+            - listitem [ref=f3e34]:
+              - link [ref=f3e175] [cursor=pointer]:
+                - /url: /workspace/models
+                - generic [ref=f3e38]: 返回控制台
+          - generic [ref=f3e41]:
+            - generic [ref=f3e42]: 运营管理后台
+            - list [ref=f3e43]:
+              - listitem [ref=f3e44]:
+                - link [ref=f3e176] [cursor=pointer]:
+                  - /url: /platform/operations
+                  - generic [ref=f3e49]: 运营仪表盘
+              - listitem [ref=f3e50]:
+                - link [ref=f3e177] [cursor=pointer]:
+                  - /url: /members
+                  - generic [ref=f3e57]: 用户管理
+              - listitem [ref=f3e58]:
+                - link [ref=f3e178] [cursor=pointer]:
+                  - /url: /providers
+                  - generic [ref=f3e64]: 渠道管理
+              - listitem [ref=f3e65]:
+                - link [ref=f3e179] [cursor=pointer]:
+                  - /url: /platform/models
+                  - generic [ref=f3e70]: 模型管理
+              - listitem [ref=f3e71]:
+                - link [ref=f3e180] [cursor=pointer]:
+                  - /url: /platform/billing
+                  - generic [ref=f3e76]: 账单管理
+              - listitem [ref=f3e77]:
+                - link [ref=f3e181] [cursor=pointer]:
+                  - /url: /orders
+                  - generic [ref=f3e82]: 订单管理
+              - listitem [ref=f3e83]:
+                - link [ref=f3e182] [cursor=pointer]:
+                  - /url: /platform/announcements
+                  - generic [ref=f3e88]: 公告消息
+              - listitem [ref=f3e89]:
+                - link [ref=f3e183] [cursor=pointer]:
+                  - /url: /activity/common
+                  - generic [ref=f3e94]: 系统日志
+        - main [ref=f3e95]:
+          - main [ref=f3e97]:
+            - generic [ref=f3e99]:
+              - generic [ref=f3e100]:
+                - paragraph [ref=f3e101]: 运营后台 / 用户管理
+                - heading [level=2] [ref=f3e184]: 后台用户管理
+                - generic [ref=f3e105]:
+                  - paragraph [ref=f3e106]: 共 2 位平台管理员 · 支持用户名、登录用户名查询
+                  - generic [ref=f3e107]:
+                    - button [ref=f3e185] [cursor=pointer]: 导出用户
+                    - button [ref=f3e186] [cursor=pointer]: + 添加用户
+              - tablist [ref=f3e187]:
+                - tab [selected] [ref=f3e188] [cursor=pointer]: 平台管理员
+                - tab [ref=f3e189] [cursor=pointer]: 企业用户
+              - generic [ref=f3e113]:
+                - generic [ref=f3e114]:
+                  - textbox [ref=f3e190]:
+                    - /placeholder: 搜索用户名 / 登录用户名
+                  - generic [ref=f3e117]:
+                    - combobox [ref=f3e191] [cursor=pointer]:
+                      - generic [ref=f3e119]: 全部状态
+                    - textbox [aria-hidden] [ref=f3e120]: all
+                - table [ref=f3e122]:
+                  - rowgroup [ref=f3e123]:
+                    - row [ref=f3e192]:
+                      - columnheader [ref=f3e193]: 用户
+                      - columnheader [ref=f3e194]: 登录用户名
+                      - columnheader [ref=f3e195]: 注册时间
+                      - columnheader [ref=f3e196]: 状态
+                      - columnheader [ref=f3e197]: 操作
+                  - rowgroup [ref=f3e130]:
+                    - row [ref=f3e198]:
+                      - cell [ref=f3e199]:
+                        - paragraph [ref=f3e134]: 平台管理员1
+                      - cell [ref=f3e200]: platform1
+                      - cell [ref=f3e201]: 2026-11-10 17:00
+                      - cell [ref=f3e202]:
+                        - generic [ref=f3e138]: 启用
+                      - cell [ref=f3e203]:
+                        - button [ref=f3e204] [cursor=pointer]: 查看
+                    - row [ref=f3e205]:
+                      - cell [ref=f3e206]:
+                        - generic [ref=f3e147]:
+                          - paragraph [ref=f3e148]: platform
+                          - generic [ref=f3e149]: 当前账号
+                      - cell [ref=f3e207]: platform
+                      - cell [ref=f3e208]: 2026-11-04 14:25
+                      - cell [ref=f3e209]:
+                        - generic [ref=f3e153]: 启用
+                      - cell [ref=f3e210]:
+                        - button [ref=f3e211] [cursor=pointer]: 查看
+                - navigation [ref=f3e212]:
+                  - paragraph [ref=f3e161]: 共2条
+                  - generic [ref=f3e162]:
+                    - combobox [ref=f3e213]
+                    - generic [ref=f3e165]:
+                      - button [disabled]:
+                        - generic: 上一页
+                      - button [ref=f3e214] [cursor=pointer]: "1"
+                      - button [disabled]:
+                        - generic: 下一页
+    - region "Notifications Alt+T"
+  - dialog "新建用户" [ref=f3e218]:
+    - generic [ref=f3e220]:
+      - heading "新建用户" [level=2] [ref=f3e222]
+      - generic [ref=f3e223]: 新增
+    - group [ref=f3e225]:
+      - generic [aria-hidden] [ref=f3e226]:
+        - textbox [ref=f3e227]
+        - textbox [ref=f3e228]
+      - generic [ref=f3e229]:
+        - heading "基本信息" [level=3] [ref=f3e231]
+        - generic [ref=f3e232]:
+          - generic [ref=f3e233]: 角色
+          - combobox "角色" [active] [ref=f3e234] [cursor=pointer]:
+            - generic [ref=f3e235]: 企业用户
+          - textbox [aria-hidden] [ref=f3e236]: enterprise_admin
+        - generic [ref=f3e237]:
+          - generic [ref=f3e238]: 企业名称
+          - textbox "企业名称" [ref=f3e239]:
+            - /placeholder: 输入企业名称
+        - generic [ref=f3e240]:
+          - generic [ref=f3e241]: 企业编码
+          - textbox "企业编码" [ref=f3e242]:
+            - /placeholder: 输入企业编码
+        - generic [ref=f3e243]:
+          - generic [ref=f3e244]: 状态
+          - radiogroup [ref=f3e245]:
+            - generic [ref=f3e246]:
+              - radio "启用" [checked] [ref=f3e247]
+              - radio [checked] [aria-hidden] [ref=f3e250]
+              - generic [ref=f3e251] [cursor=pointer]: 启用
+            - generic [ref=f3e252]:
+              - radio "禁用" [ref=f3e253]
+              - radio [aria-hidden] [ref=f3e254]
+              - generic [ref=f3e255] [cursor=pointer]: 禁用
+        - generic [ref=f3e256]:
+          - generic [ref=f3e257]: 登录用户名
+          - textbox "登录用户名" [ref=f3e258]:
+            - /placeholder: 输入登录用户名
+        - generic [ref=f3e259]:
+          - generic [ref=f3e260]: 显示名称
+          - textbox "显示名称" [ref=f3e261]:
+            - /placeholder: 输入显示名称
+        - generic [ref=f3e262]:
+          - generic [ref=f3e263]: 密码
+          - textbox "密码" [ref=f3e264]:
+            - /placeholder: 输入密码（8-20 个字符）
+        - generic [ref=f3e265]:
+          - generic [ref=f3e266]: 备注
+          - textbox "备注" [ref=f3e267]:
+            - /placeholder: 可选
+    - generic [ref=f3e268]:
+      - button "关闭" [ref=f3e269] [cursor=pointer]
+      - button "保存" [ref=f3e270] [cursor=pointer]
+    - button "Close" [ref=f3e271] [cursor=pointer]

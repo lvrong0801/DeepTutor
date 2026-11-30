@@ -1,0 +1,65 @@
+- generic [ref=e2]:
+  - generic [ref=e6]:
+    - link "跳到主内容" [ref=e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=e8]:
+      - generic [ref=e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=e12]:
+            - generic [ref=e16]: 京
+          - generic [ref=e17]: 京算词元工厂
+        - navigation "站点导航" [ref=e18]:
+          - link "首页" [ref=e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=e22]:
+          - generic [ref=e23]:
+            - button "消息" [ref=e24] [cursor=pointer]
+            - button "用户菜单" [ref=e28] [cursor=pointer]: admin
+          - button [aria-hidden]
+    - generic [ref=e29]:
+      - list [ref=e36]:
+        - listitem [ref=e37]:
+          - link "总览" [ref=e38] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=e45]:
+          - link "模型广场" [ref=e46] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=e51]:
+          - link "API Key" [ref=e52] [cursor=pointer]:
+            - /url: /api-keys
+        - listitem [ref=e58]:
+          - link "管理后台" [ref=e59] [cursor=pointer]:
+            - /url: /platform/operations
+      - main [ref=e72]:
+        - main [ref=e74]:
+          - generic [ref=e76]:
+            - generic [ref=e77]:
+              - paragraph [ref=e80]: 早上好，Admin User
+              - paragraph [ref=e81]: 2026年11月12日 星期四
+            - generic [ref=e83]:
+              - heading "API Key 管理" [level=1] [ref=e84]
+              - paragraph [ref=e85]: API Key 用于验证接口调用身份。请勿在浏览器代码、公开仓库或客户端应用中暴露密钥。
+            - generic [ref=e86]:
+              - generic [ref=e88]:
+                - paragraph [ref=e89]: 有效密钥
+                - paragraph [ref=e91]: 可用于接口调用
+              - generic [ref=e93]:
+                - paragraph [ref=e94]: 已停用
+                - paragraph [ref=e96]: 不可用于接口调用
+              - generic [ref=e98]:
+                - paragraph [ref=e99]: 限流规则
+                - paragraph [ref=e100]: 600 RPM
+                - paragraph [ref=e101]: 账号级别统一生效
+            - region "接口调用校验说明" [ref=e102]:
+              - generic [ref=e107]:
+                - paragraph [ref=e108]: 接口调用校验说明
+                - paragraph [ref=e109]: 每次调用均会校验 API Key 的有效状态、当前账号权限、企业账户余额和限流规则。校验不通过时，接口将拒绝请求并返回相应错误信息；余额欠费后不可继续使用。
+            - generic [ref=e111]:
+              - generic [ref=e112]:
+                - paragraph [ref=e113]: 密钥列表
+                - paragraph [ref=e114]: 完整 Key 仅在创建成功时显示一次，后续仅保留脱敏形态。
+              - textbox "搜索 Key 名称" [ref=e116]
+  - region "Notifications Alt+T"

@@ -1,0 +1,413 @@
+- generic [ref=f2e1]:
+  - generic [ref=f2e2]:
+    - generic [aria-hidden] [ref=f2e5]:
+      - link [ref=f2e608] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=f2e7]:
+        - generic [ref=f2e8]:
+          - link [ref=f2e609] [cursor=pointer]:
+            - /url: /
+            - img [ref=f2e610]:
+              - generic [ref=f2e15]: 京
+            - generic [ref=f2e16]: 京算词元工厂
+          - navigation [ref=f2e611]:
+            - link [ref=f2e612] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=f2e613] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=f2e21]:
+            - generic [ref=f2e22]:
+              - button [ref=f2e614] [cursor=pointer]
+              - button [ref=f2e615] [cursor=pointer]: jingsuan_lvrong
+            - button [aria-hidden]
+      - generic [ref=f2e28]:
+        - list [ref=f2e35]:
+          - listitem [ref=f2e36]:
+            - link [ref=f2e616] [cursor=pointer]:
+              - /url: /workspace/models
+              - generic [ref=f2e43]: 总览
+          - listitem [ref=f2e44]:
+            - link [ref=f2e617] [cursor=pointer]:
+              - /url: /plaza
+              - generic [ref=f2e49]: 模型广场
+          - listitem [ref=f2e50]:
+            - link [ref=f2e618] [cursor=pointer]:
+              - /url: /account
+              - generic [ref=f2e55]: 账户管理
+          - listitem [ref=f2e56]:
+            - link [ref=f2e619] [cursor=pointer]:
+              - /url: /api-keys
+              - generic [ref=f2e62]: API Key
+        - main [ref=f2e63]:
+          - main [ref=f2e65]:
+            - generic [ref=f2e67]:
+              - generic [ref=f2e68]:
+                - paragraph [ref=f2e71]: 晚上好，测试
+                - paragraph [ref=f2e72]: 2026年11月7日 星期六
+              - generic [ref=f2e73]:
+                - heading [level=1] [ref=f2e620]: 账户管理
+                - paragraph [ref=f2e75]: 统一管理账户余额、账单流水、账号设置等。
+              - tablist [ref=f2e621]:
+                - tab [ref=f2e622] [cursor=pointer]: 余额与充值
+                - tab [selected] [ref=f2e623] [cursor=pointer]: 账单流水
+                - tab [ref=f2e624] [cursor=pointer]: 订单管理
+                - tab [ref=f2e625] [cursor=pointer]: 企业与成员
+                - tab [ref=f2e626] [cursor=pointer]: 密码管理
+                - tab [ref=f2e627] [cursor=pointer]: 账号设置
+              - generic [ref=f2e132]:
+                - generic [ref=f2e134]:
+                  - paragraph [ref=f2e135]: 账单流水
+                  - paragraph [ref=f2e136]: 模型消费记录按时间列出。月报按所选时间段汇总各月消耗。
+                - tablist [ref=f2e137]:
+                  - tab [selected] [ref=f2e628] [cursor=pointer]: 用户流水明细
+                  - tab [ref=f2e629] [cursor=pointer]: 用户消费月报
+                - generic [ref=f2e140]:
+                  - textbox [ref=f2e630]:
+                    - /placeholder: 搜索模型名称
+                  - combobox [ref=f2e631] [cursor=pointer]:
+                    - generic [ref=f2e144]: 全部
+                  - textbox [aria-hidden] [ref=f2e145]: __ALL_SUB_USERS__
+                  - button [ref=f2e632] [cursor=pointer]:
+                    - generic [ref=f2e148]: 2026-11-01 00:00 ~ 2026-11-07 21:51
+                - table [ref=f2e150]:
+                  - rowgroup [ref=f2e151]:
+                    - row [ref=f2e633]:
+                      - columnheader [ref=f2e634]: 时间
+                      - columnheader [ref=f2e635]: 用户
+                      - columnheader [ref=f2e636]: 令牌
+                      - columnheader [ref=f2e637]: 模型
+                      - columnheader [ref=f2e638]: 耗时
+                      - columnheader [ref=f2e639]: Tokens
+                      - columnheader [ref=f2e640]: 费用
+                      - columnheader [ref=f2e641]: 操作
+                  - rowgroup [ref=f2e161]:
+                    - row [ref=f2e642] [cursor=pointer]:
+                      - cell [ref=f2e643]:
+                        - generic [ref=f2e164]:
+                          - generic [ref=f2e165]: 2026-11-05 15:18:45
+                          - generic [ref=f2e166]: 模型消费
+                      - cell [ref=f2e644]:
+                        - generic [ref=f2e170]:
+                          - generic [ref=f2e171]: L
+                          - generic [ref=f2e645]: lvrong
+                      - cell [ref=f2e646]:
+                        - generic [ref=f2e175]: "1105"
+                      - cell [ref=f2e648]:
+                        - generic [ref=f2e182]: kimi-k3
+                      - cell [ref=f2e652]:
+                        - generic [ref=f2e190]:
+                          - generic [ref=f2e191]:
+                            - generic [ref=f2e193]: 3.0s
+                            - generic [ref=f2e194]: 首token 2.3s
+                          - generic [ref=f2e195]: 流式 · 27 t/s
+                      - cell [ref=f2e653]:
+                        - generic [ref=f2e197]: 46,809 / 81
+                      - cell [ref=f2e654]:
+                        - generic [ref=f2e200]:
+                          - generic [ref=f2e201]: "-"
+                          - generic [ref=f2e202]: ¥0.94428
+                      - cell [ref=f2e655]: 查看
+                    - row [ref=f2e656] [cursor=pointer]:
+                      - cell [ref=f2e657]:
+                        - generic [ref=f2e206]:
+                          - generic [ref=f2e207]: 2026-11-05 15:18:19
+                          - generic [ref=f2e208]: 模型消费
+                      - cell [ref=f2e658]:
+                        - generic [ref=f2e212]:
+                          - generic [ref=f2e213]: L
+                          - generic [ref=f2e659]: lvrong
+                      - cell [ref=f2e660]:
+                        - generic [ref=f2e217]: "1105"
+                      - cell [ref=f2e662]:
+                        - generic [ref=f2e224]: kimi-k3
+                      - cell [ref=f2e666]:
+                        - generic [ref=f2e232]:
+                          - generic [ref=f2e233]:
+                            - generic [ref=f2e235]: 1.0s
+                            - generic [ref=f2e236]: 首token 0.4s
+                          - generic [ref=f2e237]: 流式 · 160 t/s
+                      - cell [ref=f2e667]:
+                        - generic [ref=f2e239]:
+                          - generic [ref=f2e240]: 101 / 160
+                          - generic [ref=f2e241]: 缓存↓ 64
+                      - cell [ref=f2e668]:
+                        - generic [ref=f2e244]:
+                          - generic [ref=f2e245]: "-"
+                          - generic [ref=f2e246]: ¥0.016868
+                      - cell [ref=f2e669]: 查看
+                    - row [ref=f2e670] [cursor=pointer]:
+                      - cell [ref=f2e671]:
+                        - generic [ref=f2e250]:
+                          - generic [ref=f2e251]: 2026-11-05 09:37:06
+                          - generic [ref=f2e252]: 模型消费
+                      - cell [ref=f2e672]:
+                        - generic [ref=f2e256]:
+                          - generic [ref=f2e257]: J
+                          - generic [ref=f2e673]: jingsuan_lvrong
+                      - cell [ref=f2e674]:
+                        - generic [ref=f2e261]: work
+                      - cell [ref=f2e676]:
+                        - generic [ref=f2e268]: kimi-k3
+                      - cell [ref=f2e680]:
+                        - generic [ref=f2e276]:
+                          - generic [ref=f2e277]:
+                            - generic [ref=f2e279]: 2.0s
+                            - generic [ref=f2e280]: 首token 0.5s
+                          - generic [ref=f2e281]: 流式 · 57 t/s
+                      - cell [ref=f2e681]:
+                        - generic [ref=f2e283]:
+                          - generic [ref=f2e284]: 42,415 / 114
+                          - generic [ref=f2e285]: 缓存↓ 41,984
+                      - cell [ref=f2e682]:
+                        - generic [ref=f2e288]:
+                          - generic [ref=f2e289]: "-"
+                          - generic [ref=f2e290]: ¥0.103988
+                      - cell [ref=f2e683]: 查看
+                    - row [ref=f2e684] [cursor=pointer]:
+                      - cell [ref=f2e685]:
+                        - generic [ref=f2e294]:
+                          - generic [ref=f2e295]: 2026-11-05 09:37:01
+                          - generic [ref=f2e296]: 模型消费
+                      - cell [ref=f2e686]:
+                        - generic [ref=f2e300]:
+                          - generic [ref=f2e301]: J
+                          - generic [ref=f2e687]: jingsuan_lvrong
+                      - cell [ref=f2e688]:
+                        - generic [ref=f2e305]: work
+                      - cell [ref=f2e690]:
+                        - generic [ref=f2e312]: kimi-k3
+                      - cell [ref=f2e694]:
+                        - generic [ref=f2e320]:
+                          - generic [ref=f2e321]:
+                            - generic [ref=f2e323]: 7.0s
+                            - generic [ref=f2e324]: 首token 0.5s
+                          - generic [ref=f2e325]: 流式 · 157 t/s
+                      - cell [ref=f2e695]:
+                        - generic [ref=f2e327]:
+                          - generic [ref=f2e328]: 41,076 / 1,097
+                          - generic [ref=f2e329]: 缓存↓ 37,888
+                      - cell [ref=f2e696]:
+                        - generic [ref=f2e332]:
+                          - generic [ref=f2e333]: "-"
+                          - generic [ref=f2e334]: ¥0.249236
+                      - cell [ref=f2e697]: 查看
+                    - row [ref=f2e698] [cursor=pointer]:
+                      - cell [ref=f2e699]:
+                        - generic [ref=f2e338]:
+                          - generic [ref=f2e339]: 2026-11-05 09:36:50
+                          - generic [ref=f2e340]: 模型消费
+                      - cell [ref=f2e700]:
+                        - generic [ref=f2e344]:
+                          - generic [ref=f2e345]: J
+                          - generic [ref=f2e701]: jingsuan_lvrong
+                      - cell [ref=f2e702]:
+                        - generic [ref=f2e349]: work
+                      - cell [ref=f2e704]:
+                        - generic [ref=f2e356]: kimi-k3
+                      - cell [ref=f2e708]:
+                        - generic [ref=f2e364]:
+                          - generic [ref=f2e365]:
+                            - generic [ref=f2e367]: 3.0s
+                            - generic [ref=f2e368]: 首token 0.5s
+                          - generic [ref=f2e369]: 流式 · 162 t/s
+                      - cell [ref=f2e709]:
+                        - generic [ref=f2e371]:
+                          - generic [ref=f2e372]: 37,535 / 485
+                          - generic [ref=f2e373]: 缓存↓ 34,048
+                      - cell [ref=f2e710]:
+                        - generic [ref=f2e376]:
+                          - generic [ref=f2e377]: "-"
+                          - generic [ref=f2e378]: ¥0.186336
+                      - cell [ref=f2e711]: 查看
+                    - row [ref=f2e712] [cursor=pointer]:
+                      - cell [ref=f2e713]:
+                        - generic [ref=f2e382]:
+                          - generic [ref=f2e383]: 2026-11-05 09:36:42
+                          - generic [ref=f2e384]: 模型消费
+                      - cell [ref=f2e714]:
+                        - generic [ref=f2e388]:
+                          - generic [ref=f2e389]: J
+                          - generic [ref=f2e715]: jingsuan_lvrong
+                      - cell [ref=f2e716]:
+                        - generic [ref=f2e393]: work
+                      - cell [ref=f2e718]:
+                        - generic [ref=f2e400]: kimi-k3
+                      - cell [ref=f2e722]: —
+                      - cell [ref=f2e723]:
+                        - generic [ref=f2e409]:
+                          - generic [ref=f2e410]: 33,996 / 109
+                          - generic [ref=f2e411]: 缓存↓ 33,280
+                      - cell [ref=f2e724]:
+                        - generic [ref=f2e414]:
+                          - generic [ref=f2e415]: "-"
+                          - generic [ref=f2e416]: ¥0.09178
+                      - cell [ref=f2e725]: 查看
+                    - row [ref=f2e726] [cursor=pointer]:
+                      - cell [ref=f2e727]:
+                        - generic [ref=f2e420]:
+                          - generic [ref=f2e421]: 2026-11-05 08:29:56
+                          - generic [ref=f2e422]: 模型消费
+                      - cell [ref=f2e728]:
+                        - generic [ref=f2e426]:
+                          - generic [ref=f2e427]: J
+                          - generic [ref=f2e729]: jingsuan_lvrong
+                      - cell [ref=f2e730]:
+                        - generic [ref=f2e431]: work
+                      - cell [ref=f2e732]:
+                        - generic [ref=f2e438]: kimi-k3
+                      - cell [ref=f2e736]:
+                        - generic [ref=f2e446]:
+                          - generic [ref=f2e447]:
+                            - generic [ref=f2e449]: 3.0s
+                            - generic [ref=f2e450]: 首token 0.5s
+                          - generic [ref=f2e451]: 流式 · 157 t/s
+                      - cell [ref=f2e737]:
+                        - generic [ref=f2e453]:
+                          - generic [ref=f2e454]: 41,200 / 472
+                          - generic [ref=f2e455]: 缓存↓ 40,960
+                      - cell [ref=f2e738]:
+                        - generic [ref=f2e458]:
+                          - generic [ref=f2e459]: "-"
+                          - generic [ref=f2e460]: ¥0.13392
+                      - cell [ref=f2e739]: 查看
+                    - row [ref=f2e740] [cursor=pointer]:
+                      - cell [ref=f2e741]:
+                        - generic [ref=f2e464]:
+                          - generic [ref=f2e465]: 2026-11-05 08:29:51
+                          - generic [ref=f2e466]: 模型消费
+                      - cell [ref=f2e742]:
+                        - generic [ref=f2e470]:
+                          - generic [ref=f2e471]: J
+                          - generic [ref=f2e743]: jingsuan_lvrong
+                      - cell [ref=f2e744]:
+                        - generic [ref=f2e475]: work
+                      - cell [ref=f2e746]:
+                        - generic [ref=f2e482]: kimi-k3
+                      - cell [ref=f2e750]:
+                        - generic [ref=f2e490]:
+                          - generic [ref=f2e491]:
+                            - generic [ref=f2e493]: 2.0s
+                            - generic [ref=f2e494]: 首token 0.5s
+                          - generic [ref=f2e495]: 流式 · 165 t/s
+                      - cell [ref=f2e751]:
+                        - generic [ref=f2e497]:
+                          - generic [ref=f2e498]: 40,782 / 330
+                          - generic [ref=f2e499]: 缓存↓ 40,448
+                      - cell [ref=f2e752]:
+                        - generic [ref=f2e502]:
+                          - generic [ref=f2e503]: "-"
+                          - generic [ref=f2e504]: ¥0.120576
+                      - cell [ref=f2e753]: 查看
+                    - row [ref=f2e754] [cursor=pointer]:
+                      - cell [ref=f2e755]:
+                        - generic [ref=f2e508]:
+                          - generic [ref=f2e509]: 2026-11-05 08:29:45
+                          - generic [ref=f2e510]: 模型消费
+                      - cell [ref=f2e756]:
+                        - generic [ref=f2e514]:
+                          - generic [ref=f2e515]: J
+                          - generic [ref=f2e757]: jingsuan_lvrong
+                      - cell [ref=f2e758]:
+                        - generic [ref=f2e519]: work
+                      - cell [ref=f2e760]:
+                        - generic [ref=f2e526]: kimi-k3
+                      - cell [ref=f2e764]:
+                        - generic [ref=f2e534]:
+                          - generic [ref=f2e535]:
+                            - generic [ref=f2e537]: 2.0s
+                            - generic [ref=f2e538]: 首token 0.5s
+                          - generic [ref=f2e539]: 流式 · 140 t/s
+                      - cell [ref=f2e765]:
+                        - generic [ref=f2e541]:
+                          - generic [ref=f2e542]: 40,302 / 280
+                          - generic [ref=f2e543]: 缓存↓ 37,632
+                      - cell [ref=f2e766]:
+                        - generic [ref=f2e546]:
+                          - generic [ref=f2e547]: "-"
+                          - generic [ref=f2e548]: ¥0.156664
+                      - cell [ref=f2e767]: 查看
+                    - row [ref=f2e768] [cursor=pointer]:
+                      - cell [ref=f2e769]:
+                        - generic [ref=f2e552]:
+                          - generic [ref=f2e553]: 2026-11-05 08:29:41
+                          - generic [ref=f2e554]: 模型消费
+                      - cell [ref=f2e770]:
+                        - generic [ref=f2e558]:
+                          - generic [ref=f2e559]: J
+                          - generic [ref=f2e771]: jingsuan_lvrong
+                      - cell [ref=f2e772]:
+                        - generic [ref=f2e563]: work
+                      - cell [ref=f2e774]:
+                        - generic [ref=f2e570]: kimi-k3
+                      - cell [ref=f2e778]:
+                        - generic [ref=f2e578]:
+                          - generic [ref=f2e579]:
+                            - generic [ref=f2e581]: 1.0s
+                            - generic [ref=f2e582]: 首token 0.5s
+                          - generic [ref=f2e583]: 流式 · 293 t/s
+                      - cell [ref=f2e779]:
+                        - generic [ref=f2e585]:
+                          - generic [ref=f2e586]: 37,399 / 293
+                          - generic [ref=f2e587]: 缓存↓ 34,048
+                      - cell [ref=f2e780]:
+                        - generic [ref=f2e590]:
+                          - generic [ref=f2e591]: "-"
+                          - generic [ref=f2e592]: ¥0.164416
+                      - cell [ref=f2e781]: 查看
+                - navigation [ref=f2e782]:
+                  - paragraph [ref=f2e595]: 共352174条
+                  - generic [ref=f2e596]:
+                    - combobox [ref=f2e783]
+                    - generic [ref=f2e599]:
+                      - button [disabled]:
+                        - generic: 上一页
+                      - button [ref=f2e784] [cursor=pointer]: "1"
+                      - button [ref=f2e785] [cursor=pointer]: "2"
+                      - button [ref=f2e786] [cursor=pointer]: "3"
+                      - button [ref=f2e787] [cursor=pointer]: "4"
+                      - generic [aria-hidden] [ref=f2e604]: …
+                      - button [ref=f2e788] [cursor=pointer]: "35218"
+                      - button [ref=f2e789] [cursor=pointer]:
+                        - generic [ref=f2e607]: 下一页
+    - region "Notifications Alt+T"
+  - dialog [ref=f2e793]:
+    - generic [ref=f2e795]:
+      - generic [ref=f2e796]:
+        - heading "日志详情" [level=2] [ref=f2e797]
+        - paragraph [ref=f2e798]: 查看此日志条目的完整详情
+      - generic "消耗" [ref=f2e799]
+    - generic [ref=f2e801]:
+      - generic [ref=f2e802]:
+        - generic [ref=f2e803]:
+          - generic [ref=f2e804]: 请求 ID
+          - generic [ref=f2e805]: 202611050718428522814958268d9d6RkUSmTrS
+        - generic [ref=f2e806]:
+          - generic [ref=f2e807]: 令牌
+          - generic [ref=f2e808]: "1105"
+        - generic [ref=f2e809]:
+          - generic [ref=f2e810]: 响应时间
+          - generic [ref=f2e812]:
+            - text: 3.0s
+            - generic [ref=f2e813]: "(FRT: 2.3s)"
+      - generic [ref=f2e814]:
+        - heading "词元明细" [level=3] [ref=f2e815]
+        - generic [ref=f2e816]:
+          - generic [ref=f2e817]:
+            - generic [ref=f2e818]: 输入词元
+            - generic [ref=f2e819]: 46,809
+          - generic [ref=f2e820]:
+            - generic [ref=f2e821]: 输出词元
+            - generic [ref=f2e822]: "81"
+      - generic [ref=f2e823]:
+        - heading "计费详情" [level=3] [ref=f2e824]
+        - generic [ref=f2e825]:
+          - generic [ref=f2e826]:
+            - generic [ref=f2e827]: 计费模式
+            - generic [ref=f2e828]: 按词元
+          - generic [ref=f2e829]:
+            - generic [ref=f2e830]: 总费用
+            - generic [ref=f2e831]: ¥0.94428
+    - button "Close" [active] [ref=f2e832] [cursor=pointer]

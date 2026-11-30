@@ -1,0 +1,75 @@
+- generic [ref=f18e2]:
+  - generic [ref=f18e6]:
+    - link "跳到主内容" [ref=f18e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=f18e8]:
+      - generic [ref=f18e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=f18e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=f18e12]:
+            - generic [ref=f18e16]: 京
+          - generic [ref=f18e17]: 京算词元工厂
+        - navigation "站点导航" [ref=f18e18]:
+          - link "首页" [ref=f18e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=f18e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=f18e22]:
+          - generic [ref=f18e23]:
+            - button "消息" [ref=f18e24] [cursor=pointer]
+            - button "用户菜单" [ref=f18e28] [cursor=pointer]: jingsuan_lvrong@qa94294430
+          - button [aria-hidden]
+    - generic [ref=f18e29]:
+      - list [ref=f18e36]:
+        - listitem [ref=f18e37]:
+          - link "总览" [ref=f18e38] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=f18e45]:
+          - link "模型广场" [ref=f18e46] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=f18e51]:
+          - link "账户管理" [ref=f18e52] [cursor=pointer]:
+            - /url: /account
+        - listitem [ref=f18e57]:
+          - link "API Key" [ref=f18e58] [cursor=pointer]:
+            - /url: /api-keys
+      - main [ref=f18e64]:
+        - main [ref=f18e66]:
+          - generic [ref=f18e68]:
+            - generic [ref=f18e69]:
+              - paragraph [ref=f18e72]: 下午好，QA子用户94294430
+              - paragraph [ref=f18e73]: 2026年11月10日 星期二
+            - generic [ref=f18e74]:
+              - heading "账户管理" [level=1] [ref=f18e75]
+              - paragraph [ref=f18e76]: 统一管理账户余额、账单流水、账号设置等。
+            - tablist "账户管理" [ref=f18e77]:
+              - tab "余额与充值" [ref=f18e78] [cursor=pointer]
+              - tab "账单流水" [ref=f18e79] [cursor=pointer]
+              - tab "密码管理" [active] [selected] [ref=f18e80] [cursor=pointer]
+              - tab "账号设置" [ref=f18e81] [cursor=pointer]
+            - generic [ref=f18e140]:
+              - generic [ref=f18e142]:
+                - paragraph [ref=f18e143]: 密码管理
+                - paragraph [ref=f18e144]: 为保障账号安全，请定期更新登录密码（jingsuan_lvrong@qa94294430）。
+              - generic [ref=f18e145]:
+                - generic [ref=f18e146]:
+                  - generic [ref=f18e147]: 当前密码
+                  - generic [ref=f18e148]:
+                    - textbox "当前密码" [ref=f18e149]:
+                      - /placeholder: 请输入当前密码
+                    - button "Toggle password visibility" [ref=f18e150] [cursor=pointer]
+                - generic [ref=f18e151]:
+                  - generic [ref=f18e152]: 新密码
+                  - generic [ref=f18e153]:
+                    - textbox "新密码" [ref=f18e154]:
+                      - /placeholder: 请输入新密码
+                    - button "Toggle password visibility" [ref=f18e155] [cursor=pointer]
+                - generic [ref=f18e156]:
+                  - generic [ref=f18e157]: 确认新密码
+                  - generic [ref=f18e158]:
+                    - textbox "确认新密码" [ref=f18e159]:
+                      - /placeholder: 请再次输入新密码
+                    - button "Toggle password visibility" [ref=f18e160] [cursor=pointer]
+                - paragraph [ref=f18e161]: 密码规范：长度 8-20 位。为保障账号安全，请定期更新登录密码。
+                - button "修改密码" [ref=f18e162] [cursor=pointer]
+  - region "Notifications Alt+T"

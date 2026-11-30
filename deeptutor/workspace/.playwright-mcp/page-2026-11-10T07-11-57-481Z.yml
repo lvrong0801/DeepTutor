@@ -1,0 +1,48 @@
+- generic [ref=f15e2]:
+  - generic [ref=f15e6]:
+    - banner [ref=f15e7]:
+      - link "返回首页" [ref=f15e9] [cursor=pointer]:
+        - /url: /
+        - generic [ref=f15e11]: 京算词元工厂
+    - main [ref=f15e12]:
+      - generic [ref=f15e13]:
+        - generic [ref=f15e14]:
+          - heading "北京国资护航，首家国资词元工厂" [level=1] [ref=f15e15]
+          - paragraph [ref=f15e16]: 北京首家国资背景词元工厂，为央国企、科技企业等提供稳定全栈词元服务。
+          - list [ref=f15e17]:
+            - listitem [ref=f15e18]: 采用 PD 分离技术优化调度
+            - listitem [ref=f15e21]: 支持全场景定制部署
+            - listitem [ref=f15e24]: 严守最高安全合规标准
+        - generic [ref=f15e28]:
+          - heading "欢迎访问控制台" [level=2] [ref=f15e29]
+          - paragraph [ref=f15e30]: 登录后管理模型、算力与企业资源
+          - paragraph [ref=f15e31]: 账号登录
+          - generic [ref=f15e33]:
+            - textbox "账号" [ref=f15e36]:
+              - /placeholder: 请输入账号
+              - text: jingsuan_lvrong@qa94294430
+            - generic [ref=f15e39]:
+              - textbox "密码" [ref=f15e40]:
+                - /placeholder: 请输入密码
+                - text: WrongPass123
+              - button "Toggle password visibility" [ref=f15e41] [cursor=pointer]
+            - generic [ref=f15e43]:
+              - checkbox "我已阅读并同意" [checked] [ref=f15e44]
+              - checkbox [checked] [aria-hidden] [ref=f15e45]
+              - paragraph [ref=f15e46]:
+                - text: 我已阅读并同意
+                - link "服务条款" [ref=f15e47] [cursor=pointer]:
+                  - /url: /legal/terms?from=login
+                - text: 、
+                - link "隐私政策" [ref=f15e48] [cursor=pointer]:
+                  - /url: /legal/privacy?from=login
+                - text: 和
+                - link "产品服务协议" [ref=f15e49] [cursor=pointer]:
+                  - /url: /legal/service?from=login
+            - button "登录" [ref=f15e50] [cursor=pointer]
+            - button "忘记密码？" [ref=f15e51] [cursor=pointer]
+          - paragraph [ref=f15e52]: 账号需由管理员开通，不支持自行注册
+  - region "Notifications Alt+T":
+    - alert [ref=f15e57] [cursor=pointer]:
+      - generic [ref=f15e58]: 用户名或密码错误，或用户已被封禁
+      - progressbar [aria-hidden] [ref=f15e66]

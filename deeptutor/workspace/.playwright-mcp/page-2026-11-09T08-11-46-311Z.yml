@@ -1,0 +1,136 @@
+- generic [ref=f1e1]:
+  - generic [ref=f1e2]:
+    - generic [aria-hidden] [ref=f1e6]:
+      - link [ref=f1e417] [cursor=pointer]:
+        - /url: "#content"
+        - text: 跳到主内容
+      - banner [ref=f1e8]:
+        - generic [ref=f1e9]:
+          - link [ref=f1e418] [cursor=pointer]:
+            - /url: /
+            - img [ref=f1e419]:
+              - generic [ref=f1e16]: 京
+            - generic [ref=f1e17]: 京算词元工厂
+          - navigation [ref=f1e420]:
+            - link [ref=f1e421] [cursor=pointer]:
+              - /url: /
+              - text: 首页
+            - link [ref=f1e422] [cursor=pointer]:
+              - /url: /workspace
+              - text: 控制台
+          - generic [ref=f1e22]:
+            - generic [ref=f1e23]:
+              - button [ref=f1e423] [cursor=pointer]
+              - button [ref=f1e424] [cursor=pointer]: jingsuan_lvrong
+            - button [aria-hidden]
+      - generic [ref=f1e29]:
+        - list [ref=f1e36]:
+          - listitem [ref=f1e37]:
+            - link [ref=f1e425] [cursor=pointer]:
+              - /url: /workspace/models
+              - generic [ref=f1e44]: 总览
+          - listitem [ref=f1e45]:
+            - link [ref=f1e426] [cursor=pointer]:
+              - /url: /plaza
+              - generic [ref=f1e50]: 模型广场
+          - listitem [ref=f1e51]:
+            - link [ref=f1e427] [cursor=pointer]:
+              - /url: /account
+              - generic [ref=f1e56]: 账户管理
+          - listitem [ref=f1e57]:
+            - link [ref=f1e428] [cursor=pointer]:
+              - /url: /api-keys
+              - generic [ref=f1e63]: API Key
+        - main [ref=f1e64]:
+          - main [ref=f1e259]:
+            - generic [ref=f1e261]:
+              - generic [ref=f1e262]:
+                - paragraph [ref=f1e265]: 下午好，测试
+                - paragraph [ref=f1e266]: 2026年11月9日 星期一
+              - generic [ref=f1e267]:
+                - heading [level=1] [ref=f1e429]: 账户管理
+                - paragraph [ref=f1e269]: 统一管理账户余额、账单流水、账号设置等。
+              - tablist [ref=f1e430]:
+                - tab [ref=f1e431] [cursor=pointer]: 余额与充值
+                - tab [ref=f1e432] [cursor=pointer]: 账单流水
+                - tab [selected] [ref=f1e433] [cursor=pointer]: 订单管理
+                - tab [ref=f1e434] [cursor=pointer]: 企业与成员
+                - tab [ref=f1e435] [cursor=pointer]: 密码管理
+                - tab [ref=f1e436] [cursor=pointer]: 账号设置
+              - generic [ref=f1e325]:
+                - generic [ref=f1e327]:
+                  - paragraph [ref=f1e328]: 订单管理
+                  - paragraph [ref=f1e329]: 展示本企业的充值订单。
+                - textbox [ref=f1e437]:
+                  - /placeholder: 搜索订单号
+                  - text: ENTR2026110100000345E2DC69
+                - paragraph [ref=f1e333]: 共 1 笔订单
+                - table [ref=f1e392]:
+                  - rowgroup [ref=f1e393]:
+                    - row [ref=f1e438]:
+                      - columnheader [ref=f1e439]: 订单编号
+                      - columnheader [ref=f1e440]: 充值金额
+                      - columnheader [ref=f1e441]: 支付状态
+                      - columnheader [ref=f1e442]: 支付方式
+                      - columnheader [ref=f1e443]: 创建时间
+                      - columnheader [ref=f1e444]: 操作
+                  - rowgroup [ref=f1e401]:
+                    - row [ref=f1e445]:
+                      - cell [ref=f1e446]: ENTR2026110100000345E2DC69
+                      - cell [ref=f1e447]: ￥ 5000.00
+                      - cell [ref=f1e448]: 支付成功
+                      - cell [ref=f1e449]: "-"
+                      - cell [ref=f1e450]: 2026-11-01 17:17:11
+                      - cell [ref=f1e451]:
+                        - button [ref=f1e452] [cursor=pointer]: 查看
+                - navigation [ref=f1e453]:
+                  - paragraph [ref=f1e411]: 共1条
+                  - generic [ref=f1e412]:
+                    - combobox [ref=f1e454]
+                    - generic [ref=f1e415]:
+                      - button [disabled]:
+                        - generic: 上一页
+                      - button [ref=f1e455] [cursor=pointer]: "1"
+                      - button [disabled]:
+                        - generic: 下一页
+    - region "Notifications Alt+T"
+  - dialog [ref=f1e459]:
+    - generic [ref=f1e460]:
+      - heading "订单详情" [level=2] [ref=f1e463]
+      - paragraph [ref=f1e464]: 查看此充值订单的完整详情
+    - generic [ref=f1e465]:
+      - generic [ref=f1e466]:
+        - generic [ref=f1e467]:
+          - generic [ref=f1e468]: 订单编号
+          - generic [ref=f1e469]: ENTR2026110100000345E2DC69
+        - generic [ref=f1e470]:
+          - generic [ref=f1e471]: 所属企业
+          - generic [ref=f1e472]: 京算测试账号
+        - generic [ref=f1e473]:
+          - generic [ref=f1e474]: 订单类型
+          - generic [ref=f1e475]: 充值
+        - generic [ref=f1e476]:
+          - generic [ref=f1e477]: 订单金额
+          - generic [ref=f1e478]: ￥ 5000.00
+        - generic [ref=f1e479]:
+          - generic [ref=f1e480]: 支付状态
+          - generic "支付成功" [ref=f1e482]
+        - generic [ref=f1e484]:
+          - generic [ref=f1e485]: 订单说明
+          - generic [ref=f1e486]: —
+        - generic [ref=f1e487]:
+          - generic [ref=f1e488]: 录入人员
+          - generic [ref=f1e489]: admin
+      - generic [ref=f1e490]:
+        - heading "时间信息" [level=3] [ref=f1e492]
+        - generic [ref=f1e493]:
+          - generic [ref=f1e494]: 创建时间
+          - generic [ref=f1e495]: 2026-11-01 17:17:11
+        - generic [ref=f1e496]:
+          - generic [ref=f1e497]: 更新时间
+          - generic [ref=f1e498]: 2026-11-01 17:17:11
+        - generic [ref=f1e499]:
+          - generic [ref=f1e500]: 支付时间
+          - generic [ref=f1e501]: 2026-11-01 17:17:11
+    - button "关闭" [active] [ref=f1e503] [cursor=pointer]
+    - button "Close" [ref=f1e504] [cursor=pointer]

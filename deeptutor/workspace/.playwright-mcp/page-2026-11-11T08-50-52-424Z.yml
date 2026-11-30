@@ -1,0 +1,97 @@
+- generic [ref=e2]:
+  - generic [ref=e6]:
+    - link "跳到主内容" [ref=e7] [cursor=pointer]:
+      - /url: "#content"
+    - banner [ref=e8]:
+      - generic [ref=e9]:
+        - link "京算词元工厂 京算词元工厂" [ref=e10] [cursor=pointer]:
+          - /url: /
+          - img "京算词元工厂" [ref=e12]:
+            - generic [ref=e16]: 京
+          - generic [ref=e17]: 京算词元工厂
+        - navigation "站点导航" [ref=e18]:
+          - link "首页" [ref=e19] [cursor=pointer]:
+            - /url: /
+          - link "控制台" [ref=e20] [cursor=pointer]:
+            - /url: /workspace
+        - generic [ref=e22]:
+          - generic [ref=e23]:
+            - button "消息" [ref=e24] [cursor=pointer]
+            - button "用户菜单" [ref=e28] [cursor=pointer]: platform
+          - button [aria-hidden]
+    - generic [ref=e29]:
+      - list [ref=e36]:
+        - listitem [ref=e37]:
+          - link "总览" [ref=e38] [cursor=pointer]:
+            - /url: /workspace/models
+        - listitem [ref=e45]:
+          - link "模型广场" [ref=e46] [cursor=pointer]:
+            - /url: /plaza
+        - listitem [ref=e51]:
+          - link "API Key" [ref=e52] [cursor=pointer]:
+            - /url: /api-keys
+        - listitem [ref=e58]:
+          - link "管理后台" [ref=e59] [cursor=pointer]:
+            - /url: /platform/operations
+      - main [ref=e72]:
+        - main [ref=e74]:
+          - generic [ref=e287]:
+            - generic [ref=e288]:
+              - paragraph [ref=e291]: 下午好，platform
+              - paragraph [ref=e292]: 2026年11月11日 星期三
+            - generic [ref=e293]:
+              - generic [ref=e294]:
+                - heading "模型广场" [level=1] [ref=e295]
+                - paragraph [ref=e296]: 兼容 OpenAI / Claude 接口规范，开箱即用
+              - button "托管私有模型" [ref=e298] [cursor=pointer]
+            - generic [ref=e299]:
+              - tablist "模型分类" [ref=e300]:
+                - tab "全部模型4" [ref=e301] [cursor=pointer]
+                - tab "文本对话4" [ref=e302] [cursor=pointer]
+                - tab "代码生成4" [ref=e303] [cursor=pointer]
+                - tab "大语言模型4" [ref=e304] [cursor=pointer]
+                - tab "生图大模型0" [ref=e305] [cursor=pointer]
+                - tab "视频大模型1" [selected] [ref=e306] [cursor=pointer]
+                - tab "向量模型0" [ref=e307] [cursor=pointer]
+                - tab "多态模型2" [ref=e308] [cursor=pointer]
+                - tab "语音模型0" [ref=e309] [cursor=pointer]
+              - generic [ref=e310]:
+                - searchbox "搜索模型名称或能力" [ref=e312]
+                - combobox "端点类型" [ref=e313] [cursor=pointer]
+                - textbox [aria-hidden] [ref=e315]: all
+                - combobox "模型大小" [ref=e316] [cursor=pointer]
+                - textbox [aria-hidden] [ref=e318]: all
+                - combobox "模型提供方" [ref=e319] [cursor=pointer]
+                - textbox [aria-hidden] [ref=e321]: all
+                - button "价格排序" [ref=e322] [cursor=pointer]
+            - generic [ref=e323]:
+              - paragraph [ref=e324]: 已筛选 1 个模型
+              - generic [ref=e326]:
+                - button "kimi-k3 复制模型名称 Moonshot AI · 1M 上下文 已上线 文本对话 代码生成 大语言模型 输入 ¥20 / 百万词元 体验模型" [ref=e328] [cursor=pointer]:
+                  - generic [ref=e329]:
+                    - generic [ref=e333]:
+                      - generic [ref=e334]:
+                        - heading "kimi-k3" [level=3] [ref=e335]
+                        - button "复制模型名称" [ref=e336]
+                      - paragraph [ref=e340]: Moonshot AI · 1M 上下文
+                    - generic [ref=e341]: 已上线
+                  - generic [ref=e342]:
+                    - generic [ref=e343]: 文本对话
+                    - generic [ref=e344]: 代码生成
+                    - generic [ref=e345]: 大语言模型
+                  - generic [ref=e346]:
+                    - generic [ref=e347]: 输入 ¥20 / 百万词元
+                    - generic [ref=e348]: 体验模型
+                - navigation "分页" [ref=e351]:
+                  - paragraph [ref=e352]: 共1条
+                  - generic [ref=e353]:
+                    - combobox "每页条数" [ref=e355]:
+                      - option "10 条/页"
+                      - option "20 条/页" [selected]
+                      - option "30 条/页"
+                      - option "50 条/页"
+                    - generic [ref=e356]:
+                      - button "上一页" [disabled]
+                      - button "第 1 页" [ref=e357] [cursor=pointer]: "1"
+                      - button "下一页" [disabled]
+  - region "Notifications Alt+T"
