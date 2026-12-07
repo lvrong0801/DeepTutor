@@ -12,7 +12,7 @@ import { Input } from "@/features/testlab/legacy/components/ui/input";
 import { Badge } from "@/features/testlab/legacy/components/ui/badge";
 import {
   createPerfWorker, deletePerfWorker, listPerfWorkers,
-  testPerfWorker, updatePerfWorker, type PerfWorker,
+  testPerfWorker, updatePerfWorker, type PerfWorker, type PerfWorkerRuntime,
 } from "@/features/testlab/legacy/lib/api/perf-workers";
 
 const EMPTY_FORM = { name: "", host: "", username: "root", password: "" };
@@ -27,6 +27,7 @@ export function PressureHostManager({ projectId, onChanged }: { projectId: strin
   const [deleting, setDeleting] = React.useState<PerfWorker | null>(null);
   const [busy, setBusy] = React.useState("");
   const [showPassword, setShowPassword] = React.useState(false);
+  const [runtime, setRuntime] = React.useState<Record<string, PerfWorkerRuntime>>({});
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -74,9 +75,10 @@ export function PressureHostManager({ projectId, onChanged }: { projectId: strin
     setBusy(worker.id);
     try {
       const result = await testPerfWorker(projectId, worker.id);
+      setRuntime(previous => ({ ...previous, [worker.id]: result }));
       if (result.success) toast.success(result.message);
       else toast.error(result.message);
-    } catch (error) { toast.error(`连通性检查失败：${(error as Error).message}`); }
+    } catch (error) { toast.error(`运行环境检查失败：${(error as Error).message}`); }
     finally { setBusy(""); }
   };
   const remove = async () => {
@@ -101,7 +103,7 @@ export function PressureHostManager({ projectId, onChanged }: { projectId: strin
       <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle>压测机管理</DialogTitle>
-          <DialogDescription>认证信息不会回显。每台机器都可以单独检测 SSH 连接，执行压测脚本前需要选择机器。</DialogDescription>
+          <DialogDescription>认证信息不会回显。每台机器都可检测 SSH 及 EvalScope、pytest、Locust 运行环境，执行压测脚本前需要选择就绪的机器。</DialogDescription>
         </DialogHeader>
         <div className="flex items-center justify-between">
           <span className="text-sm text-muted-foreground">{loading ? "加载中…" : `共 ${items.length} 台压测机`}</span>
@@ -114,10 +116,22 @@ export function PressureHostManager({ projectId, onChanged }: { projectId: strin
                 <div className="mt-1 text-sm text-muted-foreground">{worker.username}@{worker.host}:{worker.port} · {worker.identifier}</div>
               </div>
               <div className="flex items-center gap-1">
-                <Button type="button" variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void test(worker)}>{busy === worker.id ? <Loader2 className="h-4 w-4 animate-spin" /> : null}检测连通性</Button>
+                <Button type="button" variant="ghost" size="sm" disabled={Boolean(busy)} onClick={() => void test(worker)}>{busy === worker.id ? <Loader2 className="h-4 w-4 animate-spin" /> : null}检测运行环境</Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => openForm(worker)} aria-label={`编辑${worker.name}`}><Pencil className="h-4 w-4" /></Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setDeleting(worker)} aria-label={`删除${worker.name}`}><Trash2 className="h-4 w-4 text-red-500" /></Button>
               </div>
+              {runtime[worker.id] ? <div className="w-full border-t pt-2 text-sm">
+                <p className="mb-2 text-muted-foreground">{runtime[worker.id].message}</p>
+                {(["llm", "business"] as const).map(category => {
+                  const check = runtime[worker.id].dependencies?.[category];
+                  return <div key={category} className="mt-1 flex flex-wrap items-center gap-2">
+                    <span>{category === "llm" ? "大模型性能（EvalScope）" : "业务性能（pytest / Locust）"}</span>
+                    <Badge variant="outline">{check?.available ? "就绪" : "未就绪"}</Badge>
+                    {check?.error ? <span className="break-all text-xs text-red-500">{check.error}</span> : null}
+                  </div>;
+                })}
+                <p className="mt-2 break-all text-xs text-muted-foreground">{runtime[worker.id].python_executable}</p>
+              </div> : null}
             </div>
           ))}
         </div>
@@ -126,7 +140,7 @@ export function PressureHostManager({ projectId, onChanged }: { projectId: strin
     <Dialog open={formOpen} onOpenChange={setFormOpen}>
       <DialogContent>
         <DialogHeader><DialogTitle>{editing ? "编辑压测机" : "添加压测机"}</DialogTitle>
-          <DialogDescription>填写名称、IP、用户名和密码，SSH 使用默认 22 端口。检测连接不会发起压测。</DialogDescription></DialogHeader>
+          <DialogDescription>填写名称、IP、用户名和密码，SSH 使用默认 22 端口。检测只导入执行依赖，不发起模型生成请求或业务压测。</DialogDescription></DialogHeader>
         <form id="pressure-host-form" onSubmit={save} className="space-y-3">
           <div className="space-y-1"><label className="text-sm" htmlFor="worker-name">名称 *</label><Input id="worker-name" required value={form.name} onChange={event => update("name", event.target.value)} placeholder="如：算力压测机-01" /></div>
           <div className="space-y-1"><label className="text-sm" htmlFor="worker-host">IP *</label><Input id="worker-host" required value={form.host} onChange={event => update("host", event.target.value)} placeholder="10.0.0.12" /></div>

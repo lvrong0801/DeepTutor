@@ -5,6 +5,8 @@
     "outDir": "./dist/node-tests",
     "rootDir": ".",
     "baseUrl": ".",
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "module": "commonjs",
     "moduleResolution": "node",
     "incremental": false,

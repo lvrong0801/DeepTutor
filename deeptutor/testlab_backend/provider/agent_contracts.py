@@ -286,7 +286,12 @@ for (const name of Object.keys(peers)) {
 }
 process.stdout.write(JSON.stringify(resolved))
 """
-    interpreter = node_bin or shutil.which("node") or "node"
+    interpreter = (
+        node_bin
+        or os.environ.get("TESTLAB_DSH_NODE_BIN")
+        or shutil.which("node")
+        or "node"
+    )
     try:
         probe = subprocess.run([
             interpreter, "--eval", resolve_peers,
@@ -296,8 +301,10 @@ process.stdout.write(JSON.stringify(resolved))
     except OSError as error:
         raise RuntimeError("DSH peer resolution requires the configured Node interpreter") from error
     if probe.returncode != 0:
+        detail = probe.stderr.strip()[:2048] or "<empty stderr>"
         logger.error(
-            "DSH peer resolution failed with %s: %s", interpreter, probe.stderr.strip()[:2048],
+            "DSH peer resolution failed with %s (exit=%s): %s",
+            interpreter, probe.returncode, detail,
         )
         raise RuntimeError("DSH peer dependencies are absent or incompatible with the configured Node interpreter")
     try:

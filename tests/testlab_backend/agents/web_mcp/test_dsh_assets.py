@@ -70,8 +70,8 @@ def _windows_user_sid_has_explicit_grant(path):
 
 
 @pytest.mark.asyncio
-async def test_web_rebuild_contract_reaches_runtime_prompt_and_skill_mirror(tmp_path, monkeypatch):
-    """The real Web assets must stay aligned on replacement versus repair."""
+async def test_web_reuse_repair_and_rebuild_contract_reaches_runtime_assets(tmp_path, monkeypatch):
+    """Runtime Web assets route review, verified repair and explicit rebuild independently."""
     from dataclasses import replace
     from inspect import cleandoc
 
@@ -102,18 +102,59 @@ async def test_web_rebuild_contract_reaches_runtime_prompt_and_skill_mirror(tmp_
     )
     prompt = (prepared.execution_root / "agent_prompt.txt").read_text(encoding="utf-8")
     skills = prepared.skills_dirs[0]
+    orchestrator = (skills / "orchestrator" / "SKILL.md").read_text(encoding="utf-8")
     generator = (skills / "generator" / "SKILL.md").read_text(encoding="utf-8")
     healer = (skills / "healer" / "SKILL.md").read_text(encoding="utf-8")
 
-    for content in (prompt, generator, healer):
-        assert "重新探索" in content and "整套重建" in content
+    for content in (prompt, orchestrator, generator, healer):
+        assert "再次探索" in content or "重新探索" in content
+        assert "整套重建" in content
+        assert "find_web_test" in content
         assert "expected_version" in content
+        assert "不调用" in content or "不重存" in content or "不进入" in content
+    assert "用户只说“重新探索/复核页面/继续”时" in orchestrator
+    assert "结果通过即复用完成" in orchestrator
+    assert "save_web_test_plan/save_web_test_cases/save_web_test_script" in orchestrator
+    assert "执行通过即复用完成" in prompt
+    assert "不能以“页面看起来没变”代替真实执行通过" in prompt
+    assert "没有明确新增/变更需求时" in orchestrator
+
+    for content in (prompt, orchestrator, healer):
+        assert "最小" in content or "只改" in content or "局部" in content
+        assert "ARIA" in content and "变化" in content
+        assert "fixture/helper" in content
+        assert "web_test_id" in content and ("复跑" in content or "重跑" in content)
+        assert "环境" in content and "凭证" in content and "业务" in content
+    assert "新建脚本不需要 expected_version" in prompt
+    executor = (skills / "executor" / "SKILL.md").read_text(encoding="utf-8")
+    prerequisite = (skills / "prerequisite" / "SKILL.md").read_text(encoding="utf-8")
+    for content in (prompt, orchestrator, executor, prerequisite):
+        assert "list_webtest_suite_cases" in content
+        assert "case_name" in content
+        assert "整套" in content and "唯一" in content
+    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import _load_dsh_rows
+    patch_rows = _load_dsh_rows(prepared.execution_root / "cordis.patch.yml")
+    row_ids = {row.get("id") for row in patch_rows if isinstance(row, dict)}
+    assert "goal-round-driver" in row_ids
+    assert {"goal", "tool-goal", "command-goal"} not in row_ids
+    assert any(row.get("id") == "goal-round-driver" and row.get("disabled") is True for row in patch_rows)
+    from deeptutor.testlab_backend.agents.web_mcp.tool_registry import (
+        EXECUTION_TOOLS, get_local_tools, list_webtest_suite_cases,
+    )
+    assert list_webtest_suite_cases in EXECUTION_TOOLS
+    assert sum(tool.name == "list_webtest_suite_cases" for tool in get_local_tools()) == 1
+
+    for content in (prompt, generator, healer):
+        assert "重新探索并整套重建" in content
     for content in (prompt, generator):
         assert "download_web_script" in content
         assert "完整用例集" in content
-    assert "默认整份替换" in prompt
+    assert "用户要求“重新探索/重新生成/覆盖旧脚本”时" not in prompt
+    assert "默认整份替换" not in prompt
+    assert "保存步骤（3、5、7）是强制性的" not in prompt
     assert "整份替换当前完整计划、用例集与脚本" in generator
-    assert "不因重跑需要重新保存" in healer
+    assert "单独的“重新探索/复核页面/继续”不满足此条件" in generator
+    assert "确证" in healer and "最小必要局部修复" in healer
     for content in (prompt, generator):
         assert "不得直接清空" in content or "清空目录" in content
         assert "历史运行/报告" in content
@@ -1441,18 +1482,14 @@ def test_named_scenario_workflow_is_ordered_and_requires_real_evidence():
     for phrase in (
         "查现状", "已有目标场景就复用", "test_data.precondition",
         "custom_config.precondition", "get_sub_function_details",
-        "mcp__playwright__browser_snapshot", "save_web_test_plan",
+        "mcp__browserskill__bsk_*", "save_web_test_plan",
         "save_web_test_cases", "Python + Playwright（Python API）+ pytest + Allure",
         "save_web_test_script", "run_webtest_suite", "get_web_sub_function_artifacts",
     ):
         assert phrase in section
     assert "不得编造、硬编码或输出超级管理员账号密码" in section
     for phrase in (
-        "mcp__<实际 BrowserSkill 服务 slug>__bsk_session",
-        "mcp__<实际 BrowserSkill 服务 slug>__bsk_page",
-        "mcp__<实际 BrowserSkill 服务 slug>__bsk_inspect",
-        "mcp__<实际 BrowserSkill 服务 slug>__bsk_interact",
-        "两类浏览器工具的真实探索", "不得启动、重启或关闭日常 Chrome",
+        "不得接管其他 tab", "操作日常 Chrome",
     ):
         assert phrase in section
     assert "BrowserSkill 尚未接入本 agent 工具目录" not in section

@@ -47,7 +47,7 @@ async def test_dsh_run_uses_one_lease_for_tools_and_execution(monkeypatch, tmp_p
         calls.append("model_tools_execute")
         yield SimpleNamespace(
             type="final", text="页面读取完成", session_id="test-session",
-            error=None, raw={}, tool_name=None,
+            error=None, raw={"reason": {"kind": "completed"}}, tool_name=None,
         )
 
     executor.stream_chat = stream_chat

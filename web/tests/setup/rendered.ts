@@ -2,6 +2,13 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 
+// The shared textarea reads the inline pixel height after a native drag.
+// jsdom does no layout, so mirror those pixels without affecting text width.
+Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", {
+  configurable: true,
+  get() { return Number.parseFloat(this.style.height) || 0; },
+});
+
 // jsdom has no layout/ResizeObserver implementation. Geometry-specific tests
 // replace this with a controlled observer; unrelated component tests need only
 // the browser API shape so mounting the shared scroll hook remains possible.

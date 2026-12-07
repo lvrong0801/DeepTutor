@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from deeptutor.testlab_backend.api.v2 import perf_tests, perf_workers
 from deeptutor.testlab_backend.models.infra_target import InfraTarget
 from deeptutor.testlab_backend.models.perf_test import PerfRun
-from deeptutor.testlab_backend.services import infra_exec
+from deeptutor.testlab_backend.services import infra_exec, perf_ssh
 from deeptutor.testlab_backend.services.perf_workers import (
     public_worker, require_idle_worker, resolve_worker, validate_worker_payload,
 )
@@ -41,12 +41,12 @@ def test_config_exact_fields_and_no_secret_returned():
 
 
 @pytest.mark.asyncio
-async def test_ssh_test_calls_real_connection_adapter_not_model(monkeypatch):
+async def test_ssh_test_checks_remote_runtime_not_model(monkeypatch):
     project, worker = SimpleNamespace(id=uuid4()), make_worker()
     monkeypatch.setattr(perf_workers, "_resolve_project", AsyncMock(return_value=project))
     monkeypatch.setattr(perf_workers, "resolve_worker", AsyncMock(return_value=worker))
-    probe = AsyncMock(return_value={"success": True, "message": "synthetic host OK", "latency_ms": 10})
-    monkeypatch.setattr(infra_exec, "test_connection", probe)
+    probe = AsyncMock(return_value={"success": True, "ready": {"llm": True, "business": False}, "message": "synthetic runtime OK"})
+    monkeypatch.setattr(perf_ssh, "test_worker_runtime", probe)
     result = await perf_workers.test_worker("PR-1", worker.id, uuid4(), object())
     assert result["success"] and result["worker"]["host"] == "101.201.72.11"
     probe.assert_awaited_once_with(worker)

@@ -15,8 +15,8 @@ expert_review_*/progress/cancelled/complete/error)。
 import asyncio
 import json
 import logging
-import re
 from pathlib import Path
+import re
 from typing import Any, Literal
 from uuid import UUID
 
@@ -24,7 +24,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
 from deeptutor.testlab_backend.config.database import async_session_factory
-from deeptutor.testlab_backend.config.settings import settings
 from deeptutor.testlab_backend.models.testcase_gen import (
     TCAnalysisBatch,
     TCLibraryCase,
@@ -207,14 +206,18 @@ def _verify_source_quotes(quotes: list[dict], corpus: str) -> list[dict]:
     return keep
 
 
-async def _gather_bounded(coros: list) -> list:
-    """有界并发执行,单路失败降级为 None,不拖垮整体。"""
+async def _gather_bounded(
+    coros: list, *, propagate: tuple[type[BaseException], ...] = (),
+) -> list:
+    """有界并发执行，普通单项失败降级；明确的宿主失效必须传播。"""
     sem = asyncio.Semaphore(LLM_CONCURRENCY)
 
     async def _run(coro):
         async with sem:
             try:
                 return await coro
+            except propagate:
+                raise
             except Exception as exc:
                 logger.warning("bounded task failed: %s", exc)
                 return None

@@ -54,14 +54,18 @@ def mount_testlab_backend(app: FastAPI) -> None:
 
 async def startup_testlab_backend(app: FastAPI) -> None:
     """原平台 lifespan 的启动段(建表、默认数据、任务恢复、调度器)。"""
-    from deeptutor.testlab_backend.config.database import (
-        async_session_factory,
-        engine,
-    )
+    from deeptutor.testlab_backend.config.database import engine
     from deeptutor.testlab_backend.config.settings import settings
     from deeptutor.testlab_backend.models.base import Base
+    from deeptutor.testlab_backend.models.case_gen_runtime import (  # noqa: F401
+        CaseGenBackendOwner,
+        CaseGenTaskState,
+    )
     from deeptutor.testlab_backend.provider.models import (  # noqa: F401
-        DomainRunGrant, DomainOperationCall, DomainEventReceipt, DomainBridgeCursor,
+        DomainBridgeCursor,
+        DomainEventReceipt,
+        DomainOperationCall,
+        DomainRunGrant,
     )
 
     # 建表(开发环境),与原 main.py 行为一致
@@ -83,6 +87,12 @@ async def startup_testlab_backend(app: FastAPI) -> None:
     )
 
     await recover_running_tasks()
+
+    # This integrated :8200 service, not the legacy standalone main.py, owns
+    # API case generation runners and their durable event history.
+    from deeptutor.testlab_backend.services.case_gen_state import heal_stale_task_states
+
+    await heal_stale_task_states()
 
     # Web 独立执行与统一聚合共用恢复入口。只处理已证明登记所有者失效的运行；
     # 不按运行时长终止进程，也不自动执行任何以前遗留的套件。
@@ -118,8 +128,13 @@ async def shutdown_testlab_backend(app: FastAPI) -> None:
     from deeptutor.testlab_backend.services import task_scheduler
 
     try:
-        task_scheduler.shutdown()
-    except Exception:  # pragma: no cover
-        logger.exception("testlab: scheduler shutdown failed")
+        try:
+            task_scheduler.shutdown()
+        except Exception:  # pragma: no cover
+            logger.exception("testlab: scheduler shutdown failed")
+    finally:
+        from deeptutor.testlab_backend.services.case_gen_state import stop_task_owner
+
+        await stop_task_owner()
     await engine.dispose()
     logger.info("testlab: backend shutdown complete")

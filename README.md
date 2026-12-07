@@ -1,7 +1,3 @@
-# DeepTutor 源码公开快照
-
-> 本分支只发布经过白名单审核的文本源码与测试源码。不包含 、真实凭据、、运行数据库、压测原始证据、日志、上传附件、备份、测试原件或平台记忆。请在自己的本地环境中配置依赖、服务和必要工作目录。
-
 <div align="center">
 
 <p align="center"><img src="assets/figs/logo/color-full.png" alt="DeepTutor" width="480"></p>

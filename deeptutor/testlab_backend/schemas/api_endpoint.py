@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 # noqa  MC80OmFIVnBZMlhsa0pYb2phTTZSM1V4UlE9PTo4M2YxMDgzYw==
 
@@ -94,6 +94,22 @@ class OpenAPIParseResult(BaseModel):
         default_factory=dict,
         description="增量解析差异计数 {new, changed, unchanged, removed}"
     )
+    spec_version_id: UUID | None = Field(None, description="完整规格修订 ID")
+    contract_check: dict[str, Any] = Field(default_factory=dict, description="oasdiff 原始结构化检查与门禁结论")
+
+
+class ContractApproval(BaseModel):
+    """Authorization for one identified change, not an operation-wide ignore."""
+    change_key: str = Field(..., min_length=64, max_length=64, pattern=r"^[0-9a-f]+$")
+    reason: str = Field(..., min_length=10, max_length=2000)
+    expires_at: datetime = Field(..., description="必填带时区的有限有效期，最长 30 天")
+
+    @field_validator("expires_at")
+    @classmethod
+    def validate_expiry(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("审批有效期必须包含时区")
+        return value
 
 
 class OpenAPIUploadRequest(BaseModel):
@@ -102,4 +118,14 @@ class OpenAPIUploadRequest(BaseModel):
     parent_folder_id: UUID | None = Field(None, description="父文件夹 ID（可选）")
     file_content: dict = Field(..., description="OpenAPI JSON 内容")
     create_structure: bool = Field(True, description="是否自动创建文件夹结构")
+    source: str = Field("openapi", description="openapi=机械解析；llm=转换稿")
+    conversion_confirmed: bool = Field(False, description="明确确认 LLM 转换稿的方法、路径、参数与响应")
+    approvals: list[ContractApproval] = Field(default_factory=list, description="仅本次规格和操作有效的审批")
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, value: str) -> str:
+        if value not in {"openapi", "llm"}:
+            raise ValueError("source 仅支持 openapi 或 llm")
+        return value
 # fmt: off  My80OmFIVnBZMlhsa0pYb2phTTZSM1V4UlE9PTo4M2YxMDgzYw==

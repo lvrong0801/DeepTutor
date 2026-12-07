@@ -64,43 +64,12 @@ async def regenerate_case_script_service(
         + pipeline._load_api_skills("script-writer")
     )
     code = await pipeline._generate_script(prompt)
+    from deeptutor.testlab_backend.services.generated_script_quality import validate_generated_script
 
-    slug = (case.case_no or str(case.id)[:8]).lower().replace("-", "_")
-    tests_dir = pipeline._APITEST_ROOT / "tests" / project.identifier
-    tests_dir.mkdir(parents=True, exist_ok=True)
-    path = tests_dir / f"test_{slug}.py"
-    path.write_text(code, encoding="utf-8")
+    quality_report = await validate_generated_script(code)
+    from deeptutor.testlab_backend.services.api_case_identity import publish_case_script
 
-    case.script_path = str(path.relative_to(pipeline._APITEST_ROOT)).replace("\\", "/")
-    case.script_stale = False
-    if case.api_test_id is None:
-        # 对话/手工用例第一次拿到脚本时补建执行层 APITest 并回填(管线同款惯例)——
-        # 缺了它,run/run_api_cases/定时任务都会把该用例判为「暂无脚本」跳过(2026-10-30 实案)
-        from deeptutor.testlab_backend.models.api_test import APITest
-
-        existing = (
-            await db.execute(
-                select(APITest).where(
-                    APITest.project_id == project.id, APITest.identifier == f"{project.identifier}-{case.case_no or slug.upper()}"
-                )
-            )
-        ).scalar_one_or_none()
-        if existing is None:
-            existing = APITest(
-                project_id=project.id,
-                identifier=f"{project.identifier}-{case.case_no or slug.upper()}",
-                name=case.title[:200],
-                description=f"由对话/编辑生成脚本,关联用例 {case.case_no}",
-                script_path=str(path),
-                script_format="pytest",
-                script_language="python",
-                test_config={"case_id": str(case.id)},
-                generated_by_agent="api_case_script_regen",
-                total_endpoints=len(ep_ids) or 1,
-                total_scenarios=1 if case.is_scenario else 0,
-            )
-            db.add(existing)
-            await db.flush()
-        case.api_test_id = existing.id
-    await db.commit()
-    return case.script_path
+    return await publish_case_script(
+        db, project, case, pipeline._APITEST_ROOT, code,
+        "api_case_script_regen", {"quality_check": quality_report},
+    )

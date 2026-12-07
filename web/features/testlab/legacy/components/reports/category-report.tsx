@@ -17,6 +17,7 @@ import {
   Gauge,
 } from "lucide-react";
 import { Button } from "@/features/testlab/legacy/components/ui/button";
+import { Tooltip } from "@/shared/ui/Tooltip";
 import { Badge } from "@/features/testlab/legacy/components/ui/badge";
 import { Progress } from "@/features/testlab/legacy/components/ui/progress";
 
@@ -42,6 +43,8 @@ import {
 } from "@/features/testlab/legacy/components/ui/dialog";
 
 export type ReportCategory = "api" | "web" | "app" | "perf";
+type PerfReportFormat = "html" | "markdown" | "json" | "csv";
+const REPORT_EXTENSIONS: Record<PerfReportFormat, string> = { html: "html", markdown: "md", json: "json", csv: "csv" };
 
 interface RunStatChild {
   id: string;
@@ -154,13 +157,14 @@ export function CategoryReport({
   // 组(批量执行)详情弹窗:外层组记录,内嵌子 run 列表;点击子行再跳单 run 详情
   const [groupDetail, setGroupDetail] = React.useState<RunStat | null>(null);
   const [groupOpen, setGroupOpen] = React.useState(false);
+  const [exportFormats, setExportFormats] = React.useState<Record<string, PerfReportFormat>>({});
 
-  const exportRun = async (run: RunStat) => {
+  const exportRun = async (run: RunStat, format: PerfReportFormat = "html") => {
     setExportingId(run.id);
     try {
       const url =
         category === "perf" && run.has_perf_report
-          ? `/api/v2/projects/${projectId}/perf-runs/${run.id}/report?download=true`
+          ? `/api/v2/projects/${projectId}/perf-runs/${run.id}/report?download=true&format=${encodeURIComponent(format)}`
           : `/api/v2/projects/${projectId}/reports/runs/${run.id}/allure?download=true`;
       const resp = await fetch(url, { credentials: "include" });
       if (!resp.ok) {
@@ -171,7 +175,8 @@ export function CategoryReport({
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objUrl;
-      a.download = `${run.identifier || "test-report"}.html`;
+      const extension = category === "perf" ? REPORT_EXTENSIONS[format] : "html";
+      a.download = `${run.identifier || "test-report"}.${extension}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -338,10 +343,10 @@ export function CategoryReport({
                   : 0;
                 const statusCfg = run.status ? RUN_STATUS_CONFIG[run.status] : undefined;
                 return (
-                  <div key={run.id} className="flex items-center gap-4 p-4">
+                  <div key={run.id} className="flex flex-col gap-4 p-4 xl:flex-row xl:items-center">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-medium truncate" title={run.name}>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="break-words font-medium" title={run.name}>
                           {run.name}
                         </span>
                         {run.is_group && (
@@ -367,11 +372,11 @@ export function CategoryReport({
                         )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                        <span className="flex items-center gap-1 text-green-600">
+                        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-green-600">
                           <CheckCircle2 className="h-4 w-4" />
                           {run.passed} 通过
                         </span>
-                        <span className="flex items-center gap-1 text-red-600">
+                        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-red-600">
                           <XCircle className="h-4 w-4" />
                           {run.failed} 失败
                         </span>
@@ -387,8 +392,8 @@ export function CategoryReport({
                         )}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <div className="hidden sm:flex items-center gap-2 w-40">
+                    <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
+                      <div className="hidden w-40 items-center gap-2 sm:flex">
                         <Progress value={passRate} className="w-28" />
                         <span className="w-10 text-right text-sm">{passRate}%</span>
                       </div>
@@ -408,20 +413,23 @@ export function CategoryReport({
                           >
                             详情
                           </Button>
-                          {category === "perf" && run.has_perf_report && !run.is_group && (
-                            <Button variant="outline" size="sm" asChild>
-                              <a
-                                href={`/api/v2/projects/${projectId}/perf-runs/${run.id}/report`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title="在新标签页查看该次运行的性能报告"
-                              >
-                                <Gauge className="mr-1.5 h-3.5 w-3.5" />
-                                查看报告
-                              </a>
-                            </Button>
+                          {category === "perf" && run.has_perf_report && (
+                            <Tooltip label="在新标签页查看该次运行的性能报告">
+                              <Button variant="outline" size="sm" asChild>
+                                <a
+                                  href={`/api/v2/projects/${projectId}/perf-runs/${run.id}/report`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={`查看 ${run.identifier} 性能测试报告`}
+                                >
+                                  <Gauge className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                  测试报告
+                                </a>
+                              </Button>
+                            </Tooltip>
                           )}
-                          {run.has_report && !run.is_group && (
+                          {run.has_report && (
+                            <div className="flex items-center gap-1">
                             <Button
                               variant="outline"
                               size="sm"
@@ -433,7 +441,7 @@ export function CategoryReport({
                                     : "下载该次运行的 Allure 单文件 HTML 报告"
                               }
                               disabled={exportingId === run.id}
-                              onClick={() => exportRun(run)}
+                              onClick={() => exportRun(run, exportFormats[run.id] || "html")}
                             >
                               {exportingId === run.id ? (
                                 <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -442,16 +450,32 @@ export function CategoryReport({
                               )}
                               {category === "perf" ? "下载报告" : "导出报告"}
                             </Button>
+                            {category === "perf" && run.has_perf_report && (
+                              <select
+                                aria-label={`选择 ${run.identifier} 报告导出格式`}
+                                className="h-8 rounded-md border bg-background px-1.5 text-xs"
+                                value={exportFormats[run.id] || "html"}
+                                disabled={exportingId === run.id}
+                                onChange={(event) => setExportFormats((current) => ({ ...current, [run.id]: event.target.value as PerfReportFormat }))}
+                                title="选择报告格式后点击“导出报告”；HTML 报告内也可打印为 PDF"
+                              >
+                                <option value="html">HTML</option>
+                                <option value="markdown">Markdown</option>
+                                <option value="json">JSON</option>
+                                <option value="csv">19项 CSV</option>
+                              </select>
+                            )}
+                            </div>
                           )}
                           {run.is_group && (
                             <Button
                               variant="outline"
                               size="sm"
                               disabled
-                              title="批量记录请展开详情后逐条下载/删除"
+                              title="请在批量详情中逐条查看场景；批量行提供整体报告，不提供直接删除"
                             >
-                              <Download className="mr-1.5 h-3.5 w-3.5" />
-                              下载报告
+                              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                              删除
                             </Button>
                           )}
                           {!run.is_group && (
@@ -577,16 +601,18 @@ export function CategoryReport({
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {c.has_perf_report && (
-                          <Button variant="ghost" size="sm" asChild>
-                            <a
-                              href={`/api/v2/projects/${projectId}/perf-runs/${c.id}/report`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              title="查看性能报告"
-                            >
-                              <Gauge className="h-3.5 w-3.5" />
-                            </a>
-                          </Button>
+                          <Tooltip label="在新标签页查看该子运行的性能报告">
+                            <Button variant="ghost" size="sm" asChild>
+                              <a
+                                href={`/api/v2/projects/${projectId}/perf-runs/${c.id}/report`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label={`查看 ${c.identifier} 性能测试报告`}
+                              >
+                                <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
+                              </a>
+                            </Button>
+                          </Tooltip>
                         )}
                         <Button
                           variant="ghost"

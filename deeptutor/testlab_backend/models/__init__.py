@@ -24,6 +24,7 @@ from .api_test import APITest, APITestRun, APITestResult
 from .api_case import APICase
 from .api_scenario import APIScenario
 from .api_endpoint import APIEndpoint
+from .api_contract import APISpecVersion, APIContractApproval, APIContractExplorationRun
 from .web_test import WebTest, WebTestRun, WebTestResult
 from .web_function import WebFunction, WebSubFunction
 from .test_scenario import (
@@ -36,6 +37,7 @@ from .test_scenario import (
 )
 from .pentest import Pentest, PentestReport, PentestVulnerability
 from .perf_test import PerfScenario, PerfRun
+from .infra_target import InfraTarget
 from .android_test import AndroidTestScenario, AndroidTestRun
 # noqa  MS80OmFIVnBZMlhsa0pYb2phTTZWM0ZKTVE9PTo2YmVlN2Q2Ng==
 
@@ -76,6 +78,9 @@ __all__ = [
     "APICase",
     "APIScenario",
     "APIEndpoint",
+    "APISpecVersion",
+    "APIContractApproval",
+    "APIContractExplorationRun",
     "WebTest",
     "WebTestRun",
     "WebTestResult",
@@ -92,6 +97,7 @@ __all__ = [
     "PentestVulnerability",
     "PerfScenario",
     "PerfRun",
+    "InfraTarget",
     "AndroidTestScenario",
     "AndroidTestRun",
 ]

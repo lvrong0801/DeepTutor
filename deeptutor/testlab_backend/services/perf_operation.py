@@ -29,7 +29,6 @@ def _metrics(children: list[dict]) -> dict:
             "cached_tokens_total", "completion_tokens_total",
         )
     }
-    result["error_rate"] = round(result["failed"] * 100 / result["total_requests"], 2) if result["total_requests"] else 0.0
     result["scenarios"] = copy.deepcopy(children)
     return result
 
@@ -224,7 +223,8 @@ async def execute_operation(run: Any, project: Any, snapshots: list[dict]) -> No
                             worker=worker, scenario_identifier=snapshot["scenario_identifier"],
                         )
                         aborted_reasons = [str(reason) for reason in (metrics or {}).get("aborted_by_thresholds") or []]
-                        threshold_aborted = bool(aborted_reasons)
+                        # 旧本机引擎支持阈值中止；已完成的远端测量不因未达标跳过后续核准档。
+                        threshold_aborted = bool(aborted_reasons) and worker is None
                         user_cancelled = str(run.id) in _CANCELLED
                         cancelled = cancelled or user_cancelled
                         result = _normal_metrics(metrics)
@@ -243,6 +243,10 @@ async def execute_operation(run: Any, project: Any, snapshots: list[dict]) -> No
                         }
                         tiers.append(tier)
                         if cancelled or threshold_aborted:
+                            break
+                        # 预检、结果校验等失败没有产生可测负载。保留该异常终态，
+                        # 不派发后续并发档，更不能将立即失败视为自动重试。
+                        if result is None or int(result.get("total_requests") or 0) <= 0:
                             break
                     finally:
                         _LIVE.pop(str(run.id), None)

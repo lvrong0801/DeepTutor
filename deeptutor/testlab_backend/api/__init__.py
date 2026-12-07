@@ -11,6 +11,7 @@ from .v2 import (
     android_devices,
     android_tests,
     api_case_gen,
+    api_contract,
     api_endpoints,
     api_tests,
     api_tests_extended,
@@ -27,6 +28,7 @@ from .v2 import (
     infra_targets,
     llm_env_profiles,
     pentests,
+    pentest_shannon,
     perf_tests,
     perf_workers,
     project_members,
@@ -77,7 +79,11 @@ api_router.include_router(datasets.router, tags=["测试数据集"])
 api_router.include_router(api_tests.router, tags=["API 测试管理"])
 api_router.include_router(api_tests_extended.router, tags=["API 测试扩展"])
 api_router.include_router(api_endpoints.router, tags=["API 端点管理"])
+from deeptutor.testlab_backend.api.v2 import api_case_progress
+
 api_router.include_router(api_case_gen.router, tags=["API 用例设计"])
+api_router.include_router(api_case_progress.router, tags=["API 用例生成进度"])
+api_router.include_router(api_contract.router, tags=["API 契约质量"])
 api_router.include_router(scenarios.router, prefix="/scenarios", tags=["场景测试管理"])
 
 # Web 自动化测试
@@ -95,6 +101,7 @@ api_router.include_router(gpu_monitor.router, tags=["GPU 监控"])
 api_router.include_router(android_tests.router, tags=["Android 测试"])
 api_router.include_router(android_devices.router, tags=["Android 设备"])
 api_router.include_router(pentests.router, tags=["渗透测试"])
+api_router.include_router(pentest_shannon.router, tags=["Shannon 独立源码知情动态利用引擎"])
 
 # 全栈分析
 api_router.include_router(gitnexus.router, tags=["全栈分析"])

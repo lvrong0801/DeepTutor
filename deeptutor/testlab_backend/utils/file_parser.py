@@ -76,7 +76,7 @@ def _decode_text(raw: bytes) -> str:
 def _truncate(filename: str, text: str, limit: int = MAX_TEXT_CHARS) -> tuple[str, bool]:
     if len(text) <= limit:
         return text, False
-    logger.info("文件文本超长截断: %s (%d chars, limit %d)", filename, len(text), limit)
+    logger.info("上传文件文本超长截断: chars=%d limit=%d", len(text), limit)
     return text[:limit] + f"\n\n…(原文过长已截断,原文共 {len(text)} 字符)", True
 
 
@@ -147,12 +147,21 @@ def _content_to_text(content: Any) -> str:
     ).strip()
 
 
+class DocumentVisionTimeoutError(TimeoutError):
+    """PDF 视觉识别超时；不包含图片、页面内容或模型原始响应。"""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "PDF 视觉识别超时。请稍后重试，或先提供可复制的 Word/Markdown 文档"
+        )
+
+
 async def _extract_pdf_vision(raw: bytes, filename: str) -> str:
     """PDF 逐页渲染为图片后由多模态模型转写,保留表格与参数结构。"""
     import fitz
     from langchain_core.messages import HumanMessage
 
-    from deeptutor.testlab_backend.core.llms import get_image_model
+    from deeptutor.testlab_backend.core.llms import get_document_image_model, is_model_timeout
 
     def _render_pages() -> tuple[list[bytes], int]:
         with fitz.open(stream=raw, filetype="pdf") as doc:
@@ -169,7 +178,7 @@ async def _extract_pdf_vision(raw: bytes, filename: str) -> str:
     if not pages:
         raise BadRequestException(message="PDF 无页面内容")
 
-    model = get_image_model()
+    model = get_document_image_model()
     semaphore = asyncio.Semaphore(PDF_VISION_CONCURRENCY)
 
     async def _transcribe(idx: int, png: bytes) -> tuple[int, str]:
@@ -181,15 +190,22 @@ async def _extract_pdf_vision(raw: bytes, filename: str) -> str:
                     {"type": "image_url", "image_url": {"url": data_uri}},
                 ]
             )
-            response = await asyncio.wait_for(
-                model.ainvoke([message]), timeout=PDF_VISION_PAGE_TIMEOUT
-            )
+            try:
+                response = await asyncio.wait_for(
+                    model.ainvoke([message], timeout=PDF_VISION_PAGE_TIMEOUT),
+                    timeout=PDF_VISION_PAGE_TIMEOUT
+                )
+            except Exception as exc:
+                logger.error("PDF 视觉页识别失败: page=%d error_type=%s", idx + 1, type(exc).__name__)
+                if is_model_timeout(exc):
+                    raise DocumentVisionTimeoutError() from exc
+                raise
             return idx, _content_to_text(response.content)
 
-    logger.info("PDF 视觉识别开始: %s (总 %d 页,识别 %d 页)", filename, total_pages, len(pages))
+    logger.info("PDF 视觉识别开始: 总 %d 页,识别 %d 页", total_pages, len(pages))
     results = await asyncio.gather(*(_transcribe(i, p) for i, p in enumerate(pages)))
     ordered = [text for _, text in sorted(results)]
-    logger.info("PDF 视觉识别完成: %s", filename)
+    logger.info("PDF 视觉识别完成: 页数=%d", len(ordered))
 
     parts = []
     if total_pages > len(pages):
@@ -201,7 +217,7 @@ async def _extract_pdf_vision(raw: bytes, filename: str) -> str:
 async def _extract_image(raw: bytes, ext: str, filename: str) -> str:
     from langchain_core.messages import HumanMessage
 
-    from deeptutor.testlab_backend.core.llms import get_image_model
+    from deeptutor.testlab_backend.core.llms import get_document_image_model
 
     data_uri = f"data:{IMAGE_MIME[ext]};base64,{base64.b64encode(raw).decode()}"
     message = HumanMessage(
@@ -210,7 +226,18 @@ async def _extract_image(raw: bytes, ext: str, filename: str) -> str:
             {"type": "image_url", "image_url": {"url": data_uri}},
         ]
     )
-    response = await get_image_model().ainvoke([message])
+    try:
+        response = await asyncio.wait_for(
+            get_document_image_model().ainvoke(
+                [message], timeout=PDF_VISION_PAGE_TIMEOUT,
+            ),
+            timeout=PDF_VISION_PAGE_TIMEOUT,
+        )
+    except Exception as exc:
+        from deeptutor.testlab_backend.core.llms import is_model_timeout
+        if is_model_timeout(exc):
+            raise DocumentVisionTimeoutError() from exc
+        raise
     return _content_to_text(response.content)
 
 
@@ -258,11 +285,13 @@ async def extract_text_from_upload(
             text = _decode_text(raw).strip()
         else:
             text = await _extract_image(raw, ext, filename)
+    except DocumentVisionTimeoutError:
+        raise
     except BadRequestException:
         raise
     except Exception as e:
-        logger.exception("文件解析失败: %s", filename)
-        raise BadRequestException(message=f"文件解析失败: {e}") from e
+        logger.error("上传文件解析异常: error_type=%s", type(e).__name__)
+        raise BadRequestException(message=f"文件解析失败: {type(e).__name__}") from e
 
     if not text:
         raise BadRequestException(message="未能从文件中提取到文本内容(可能是扫描件或空文件)")

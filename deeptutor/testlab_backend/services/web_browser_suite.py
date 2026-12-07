@@ -30,8 +30,8 @@ _BSK_VALUE_SPECS: dict[str, tuple[str, ...]] = {
     "cooperate": ("--session", "--tab-id", "--policy", "--max-tokens"),
     "evaluate": ("--session", "--tab-id", "--context", "--observation", "--timeout"),
     "session": ("--browser", "--agent-name", "--name"),
-    # Used by the isolated same-page probe, never a user-tab listing or borrow.
-    "tab": ("--session", "--scope"),
+    # Agent-owned tab identity is obtained from the page-specific sync result.
+    # No user-tab enumeration or borrowing operation is needed by this protocol.
 }
 _BSK_IDENTIFIERS = {
     "--session", "--browser", "--context", "--observation", "--agent-name", "--name",
@@ -107,7 +107,7 @@ def validate_bsk_arguments(arguments: tuple[str, ...]) -> tuple[str, ...]:
     operation = arguments[0]
     if operation not in _BSK_VALUE_SPECS:
         raise BrowserSuiteError(f"受限通道不支持 BrowserSkill {operation!r} 命令")
-    positional_counts = {"status": 0, "session": 1, "navigate": 1, "cooperate": 1, "evaluate": 1, "tab": 1}
+    positional_counts = {"status": 0, "session": 1, "navigate": 1, "cooperate": 1, "evaluate": 1}
     if len(arguments) == 3 and arguments[:2] == ("session", "stop"):
         positional_counts["session"] = 2
     # Session start begins with --browser; locate its action after its options.
@@ -168,9 +168,6 @@ def validate_bsk_arguments(arguments: tuple[str, ...]) -> tuple[str, ...]:
             raise BrowserSuiteError("脚本必须同时指定本次会话与合作控制上下文")
         if positionals[0].startswith("--"):
             raise BrowserSuiteError("脚本表达式不得伪装成命令行选项")
-    elif operation == "tab":
-        if positionals != ["list"] or options.get("--scope") != "user" or set(options) != {"--session", "--scope"}:
-            raise BrowserSuiteError("探针只允许一次只读 user tab 列表，不允许借用")
     elif operation == "status" and len(arguments) != 1:
         raise BrowserSuiteError("status 不接受额外参数")
     return arguments

@@ -5,9 +5,8 @@ API Agent 的用例库管线生成工具
 - start_case_gen_task: 启动四阶段管线(接口调研→提取测试点→生成用例→生成脚本),立即返回任务 ID
 - get_case_gen_progress: 游标式长轮询消费任务事件(wait≤45s),直至 complete/error/cancelled
 
-与 REST /api-case-gen/tasks 共用同一进程内 APICaseTaskManager——
-无论任务从 8002 路由还是本工具启动,事件天然可见,无需跨进程传递。
-轮询时 last_event_id 随游标前进,天然规避 ToolLoopGuard 的同参数拦截。
+临时 stdio 进程不持有生成任务。创建与进度均访问常驻 backend 的内部 REST，
+任务事件及游标读取均来自持久化状态；工具进程结束不会取消脚本生成。
 """
 
 import asyncio
@@ -118,7 +117,9 @@ async def start_case_gen_task(
             payload["scenario_name"] = scenario_name
             payload["scenario_folder_id"] = scenario_folder_id
 
-        info = await pipeline.create_task(project.id, project.created_by, payload)
+        from deeptutor.testlab_backend.agents.api.tools import api_case_task_client
+
+        info = await api_case_task_client.create_task(project_identifier, project.created_by, payload)
         return json.dumps({
             "success": True,
             "data": {
@@ -169,73 +170,38 @@ async def get_case_gen_progress(task_id: str, wait_seconds: int = 25) -> str:
         is_terminal=false 时继续轮询,is_terminal=true 后向用户汇报最终汇总与用例编号
     """
     wait_seconds = max(1, min(wait_seconds, 45))
-    entry = pipeline.task_manager.get(task_id)
-    if not entry:
-        # 内存丢失(进程重启)时回落到落库状态,把真实死因还给调用方(2026-10-31 实案)
-        from deeptutor.testlab_backend.services import case_gen_state
-
-        try:
-            state = await case_gen_state.read_task_state(task_id)
-        except Exception:  # noqa: BLE001
-            state = None
-        if state is None:
-            return _fail(f"任务 {task_id} 不存在(内存与落库均无记录)")
-        if state["status"] == "running":
-            # running 但内存无人知 → 一定死在上个进程里;扶正并回报取消,不再让 agent 空转
-            await case_gen_state.finish_task_state(task_id, "cancelled", "进程重启自动取消")
-            state = {**state, "status": "cancelled", "error": "进程重启自动取消"}
-        return json.dumps({
-            "success": True,
-            "data": {
-                "task_id": task_id,
-                "task_status": state["status"],
-                "is_terminal": True,
-                "last_seq": None,
-                "new_events": [
-                    f"[终态] 内存中无此任务(进程已重启),落库状态={state['status']}"
-                    + (f"({state['error']})" if state.get("error") else "")
-                ],
-                "error": state.get("error"),
-                "message": "该任务已终止。已取得的部分用例保留;如需继续,请用 incremental 模式重启补齐。",
-            },
-        }, ensure_ascii=False)
+    from deeptutor.testlab_backend.agents.api.tools import api_case_task_client
 
     cursor_key = f"_cursor_{task_id}"
     last = getattr(get_case_gen_progress, cursor_key, 0)
-
-    # 长轮询:有新事件/终态/超时任一满足即返回
     deadline = time.monotonic() + wait_seconds
-    while entry.seq <= last and pipeline.task_manager.has_runner(task_id):
-        if time.monotonic() >= deadline:
-            break
-        await asyncio.sleep(0.5)
+    try:
+        while True:
+            progress = await api_case_task_client.read_progress(task_id, last)
+            if (
+                progress["new_frames"]
+                or progress["is_terminal"]
+                or time.monotonic() >= deadline
+            ):
+                break
+            await asyncio.sleep(0.5)
+    except RuntimeError as exc:
+        return _fail(str(exc))
 
-    new_frames = [frame for seq, frame in entry.events if seq > last]
-    lines = [line for frame in new_frames if (line := _format_event(frame))]
-    setattr(get_case_gen_progress, cursor_key, entry.seq)
-
-    is_terminal = bool(
-        entry.events and entry.events[-1][1].get("type") in pipeline.TERMINAL_EVENTS
-    ) and not pipeline.task_manager.has_runner(task_id)
-    info = entry.info
-    data: dict[str, Any] = {
-        "task_id": task_id,
-        "task_status": info.get("status"),
-        "is_terminal": is_terminal,
-        "last_seq": entry.seq,
-        "new_events": lines or ["(本段等待期内无新事件,任务仍在运行)"],
-    }
-    if is_terminal:
-        for _seq, frame in entry.events:
-            if frame.get("type") == "summary":
-                data["summary"] = _format_event(frame)
-        if info.get("error"):
-            data["error"] = info["error"]
-        if hasattr(get_case_gen_progress, cursor_key):
-            delattr(get_case_gen_progress, cursor_key)
-        if data.get("task_status") == "done":
-            data["message"] = "任务已完成。请把汇总与场景/用例编号列表如实汇报给用户,提醒到「API 测试 → 场景设计」查看新场景。"
-    return json.dumps({"success": True, "data": data}, ensure_ascii=False)
+    frames = progress.pop("new_frames")
+    lines = [line for frame in frames if (line := _format_event(frame))]
+    if not progress["is_terminal"]:
+        setattr(get_case_gen_progress, cursor_key, progress["last_seq"])
+    elif hasattr(get_case_gen_progress, cursor_key):
+        delattr(get_case_gen_progress, cursor_key)
+    if summary := progress.pop("summary", None):
+        progress["summary"] = _format_event(summary)
+    if progress["is_terminal"]:
+        progress["message"] = (
+            "任务已结束。已取得的部分用例与已保存脚本保留；生成失败或取消时不会伪装为完整成功。"
+        )
+    progress["new_events"] = lines or [f"(本段等待期内无新事件,任务状态={progress['task_status']})"]
+    return json.dumps({"success": True, "data": progress}, ensure_ascii=False)
 
 
 @tool
@@ -356,7 +322,9 @@ async def generate_cases_for_api_scenario(
                 + (f"\n用户补充:{notes.strip()}" if notes else "")
             ).strip()
 
-        info = await pipeline.create_task(project.id, project.created_by, payload)
+        from deeptutor.testlab_backend.agents.api.tools import api_case_task_client
+
+        info = await api_case_task_client.create_task(project_identifier, project.created_by, payload)
         return json.dumps({
             "success": True,
             "data": {

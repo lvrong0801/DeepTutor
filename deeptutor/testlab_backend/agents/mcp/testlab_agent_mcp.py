@@ -169,8 +169,12 @@ def _tool_runnable_config() -> dict[str, dict[str, Any]]:
         except json.JSONDecodeError:
             # Production child env must be JSON; never guess or coerce a token.
             value = {"invalid": True}
-        if isinstance(value, dict):
-            context[AUTHORIZATION_KEY] = value
+        # authorized_config() returns the private scope itself. Restore that
+        # exact shape in both LangChain views; malformed or extra outer data
+        # never becomes an approval on its own.
+        scope = value.get(AUTHORIZATION_KEY) if isinstance(value, dict) else None
+        if isinstance(scope, dict):
+            context[AUTHORIZATION_KEY] = scope
     return {"configurable": dict(context), "metadata": dict(context)}
 
 

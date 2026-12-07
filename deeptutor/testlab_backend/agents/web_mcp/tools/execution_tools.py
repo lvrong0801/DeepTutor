@@ -101,11 +101,71 @@ async def find_web_test(
 
 
 @tool
+async def list_webtest_suite_cases(
+    web_test_id: str,
+    name_contains: Optional[str] = None,
+) -> dict:
+    """只收集、绝不执行 Python 套件，返回供精确选择使用的真实用例名。
+
+    用户说“依赖某场景的登录成功”等指定案例时，先调用本工具确认唯一正向
+    成功案例，再把 case_name 原样交给 run_webtest_suite；不得改跑完整前置套件。
+
+    Args:
+        web_test_id: find_web_test 返回的真实套件 ID。
+        name_contains: 可选的用例名子串，用于缩小候选列表，不是执行表达式。
+
+    Returns:
+        dict: collected_cases（每个含 case_name/node_id）。参数化用例对应同一
+        case_name；执行时将精确运行该函数收集出的全部参数行。结果不启动浏览器、
+        不写入测试报告；收集或导入失败即停止。
+    """
+    from deeptutor.testlab_backend.services import web_case_runner
+
+    try:
+        test_uuid = UUID(web_test_id)
+    except (ValueError, AttributeError):
+        return {"success": False, "error": f"Invalid web_test_id format: {web_test_id}"}
+    if name_contains is not None and (
+        not isinstance(name_contains, str) or not name_contains.strip()
+        or len(name_contains) > 200
+    ):
+        return {"success": False, "error": "name_contains 必须是长度 1–200 的非空用例名片段"}
+
+    async with async_session_factory() as session:
+        web_test = await session.get(WebTest, test_uuid)
+        if not web_test:
+            return {"success": False, "error": f"Web 测试不存在: {web_test_id}"}
+        if web_test.script_language != "python":
+            return {"success": False, "error": "指定案例执行只支持 Python pytest 套件"}
+        script_abs = web_case_runner.resolve_script(web_test.script_path)
+        if not script_abs:
+            return {"success": False, "error": f"套件脚本不存在: {web_test.script_path}"}
+        try:
+            collected = await web_case_runner.collect_webtest_cases(script_abs)
+        except ValueError as exc:
+            return {"success": False, "error": str(exc), "cases_fabricated": False}
+
+    phrase = name_contains.strip().casefold() if name_contains else None
+    cases = [
+        case for case in collected
+        if phrase is None or phrase in case["case_name"].casefold()
+    ]
+    return {
+        "success": True, "web_test_id": web_test_id,
+        "selection_mode": "preview_only", "cases_fabricated": False,
+        "total_collected": len(collected), "matched_count": len(cases),
+        "collected_cases": cases[:200], "results_truncated": len(cases) > 200,
+        "hint": "只执行前置成功案例时，把唯一候选的 case_name 传给 run_webtest_suite(case_name=...)；零匹配或同名歧义时停止选择，不得退回完整套件。",
+    }
+
+
+@tool
 async def run_webtest_suite(
     web_test_id: str,
     base_url: Optional[str] = None,
     headless: bool = True,
     timeout: Optional[int] = None,
+    case_name: Optional[str] = None,
 ) -> dict:
     """
     执行 python 套件(playwright-cli 语义):workspace/webtest 下的 pytest 脚本。
@@ -116,16 +176,28 @@ async def run_webtest_suite(
 
     Args:
         web_test_id: 用例库 Web 测试 ID(save_web_test_script 返回的 web_test_id)
-        base_url: 校准并持久保存目标站点地址(默认沿用 WebTest 记录的地址;
-                  显式传入时,后续再次保存脚本也保留这个地址)
+        base_url: 校准并覆盖本次运行的目标站点地址(默认沿用 WebTest 记录的地址);
+                  单条前置执行和普通执行都不会隐式改写已保存的套件地址，
+                  只有显式启用持久化地址的调用者才改变记录
         headless: 无头模式(默认 True;调试时传 False 看浏览器界面)
         timeout: 整体执行超时秒数(默认 300;用例多且单条含登录等重交互时可调大,
                  上限 1800;注意:超时被杀只会返回已捕获输出,没有结构化结果)
+        case_name: 可选的精确 pytest 函数名，从 list_webtest_suite_cases 返回结果复制；
+                 仅用于用户明确指定的前置/单条用例。依赖“登录成功”只选该场景中唯一
+                 正向成功案例，不传 case_name 才是完整回归。零匹配、歧义或非法输入拒绝执行，
+                 绝不自动退回完整套件。参数化时运行该函数经收集的全部参数行，不选择第一条。
 
     Returns:
-        dict: 运行标识、通过/失败计数、报告路径、输出尾部
+        dict: 运行标识、通过/失败计数、报告路径、输出尾部，以及
+              selection_mode/selected_cases/resolved_cases 选择与实际收集节点证据
     """
     from deeptutor.testlab_backend.models.project import Project
+    from deeptutor.testlab_backend.services.web_case_runner import normalize_case_name
+
+    try:
+        case_name = normalize_case_name(case_name)
+    except ValueError as exc:
+        return {"success": False, "error": str(exc), "cases_fabricated": False}
     from deeptutor.testlab_backend.services import web_case_runner
 
     try:
@@ -146,7 +218,11 @@ async def run_webtest_suite(
         if not project:
             return {"success": False, "error": f"项目不存在: {web_test.project_id}"}
 
-        cfg: Dict[str, Any] = {"headless": headless}
+        cfg: Dict[str, Any] = {
+            "headless": headless,
+            "selection_mode": "single_case" if case_name is not None else "full_suite",
+            "cases": {"selected_cases": [case_name] if case_name is not None else []},
+        }
         if base_url is not None:
             cfg["persist_base_url"] = True
             try:
@@ -160,7 +236,15 @@ async def run_webtest_suite(
         )
 
     if result.get("status") == "error":
-        return {"success": False, "error": result.get("error", "执行失败")}
+        return {
+            "success": False,
+            "error": result.get("error", "执行失败"),
+            # Failure before a running record is distinct from an actual pytest
+            # failure; the Agent must not mistake it for evidence of execution.
+            "execution_started": False,
+            **{key: value for key, value in result.items()
+               if key in {"status", "selection_mode", "selected_cases", "cases_fabricated"}},
+        }
     payload: Dict[str, Any] = {
         "success": result["status"] == "completed",
         **result,

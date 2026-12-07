@@ -2,6 +2,21 @@
 
 For performance-test work under `backend/workspace/perftest`, read `.workbuddy/memory/PERFTEST_HANDOVER.md` before changing or executing measurement drivers. Formal traffic, health probes, and smoke tests originate only on the Aliyun load host `101.201.72.11`; local Windows must not connect directly to the production gateway. Model IDs are case-sensitive from `perftest/creds.py`. Do not generate concurrency beyond `guard_tiers()` ceilings, and never treat elapsed runtime alone as a failed measurement: inspect the PID, log heartbeat, and current tier. Preserve original SQLite, immutable raw evidence, and complete independently closed measurement windows; diagnostics and interrupted attempts are not formal capacity results. Do not stop or modify measurements owned by other tasks. Do not create Git commits or tags unless explicitly requested.
 
+# Testlab unified local service lifecycle
+**用户于 2026-12-02 钦定：不做 Windows 开机自启动；关机后手动一键恢复整套项目。**
+
+冷启动或项目整体不可用，统一执行：
+`python scripts/testlab_stack.py start --foreground`
+在用户独立的普通 PowerShell 中保持该前台窗口，不要让项目服务依赖 WorkBuddy 临时对话或工具任务存活。
+
+启动器统一按 PostgreSQL → backend :8200 → web :3782 → enabled MCP → LangGraph :2026 → queue workers :2027/:2028 检查依赖、登记 PID、收集 `logs/*.log` 并检查健康。已健康的同一受管进程会跳过，不要手工为各端口拼启动命令或伪造旧 PID。完整启动链健康不等于 Agent 业务或真实模型调用已验收。
+
+**2026-12-02 生命周期更正**：前台跟随器的单个子进程退出不再连带终止仍健康的同轮服务，但会返回失败状态交给运维处置；只有明确 interrupt（如 Ctrl+C）才按受管路径终止本轮服务。不得以一次瞬时 200 代替刷新后的持续健康检查，旧 PID 文件不是存活证据。
+
+需要脱离工具宿主、但仍由用户显式一键启动时，可在普通 PowerShell 用 `python scripts/hosted_testlab.py start`。该入口建立仅本次显式运行的交互式宿主（不是登录/开机自启动），`start daemon` 单独启动或复用 BrowserSkill daemon。已有健康应用服务不会被静默跨宿主接管；先从原宿主明确停止再迁移。关闭宿主仍可能结束其服务。
+
+`python scripts/testlab_stack.py status` 是整体验收入口；`--only` 只用于明确授权的局部故障诊断，不能从单个端口健康推断整项目已恢复。停止/重启也必须走同一启动器；未经明确授权，不自动 stop/restart 完整项目。用户选择无开机自启动，不创建登录/开机触发计划任务或 WorkBuddy 定时启动；上述 `hosted_testlab.py` 仅是明确请求后启动当次交互宿主。
+
 # DeepTutor — Agent-Native Architecture
 
 ## Overview

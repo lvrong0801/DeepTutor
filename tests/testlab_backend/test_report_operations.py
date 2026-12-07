@@ -120,7 +120,7 @@ def test_report_and_junit_require_project_and_current_run(kind, tmp_path, monkey
 def test_perf_report_supports_operation_and_historical_allure(tmp_path, monkeypatch):
     from deeptutor.testlab_backend.services import allure_report
     monkeypatch.setitem(allure_report._ROOTS, "perftest", tmp_path)
-    monkeypatch.setattr(perf_report, "report_file", lambda project, identifier: tmp_path / project / identifier / "index.html")
+    monkeypatch.setattr(perf_report, "report_file", lambda project, identifier, category=None: tmp_path / project / identifier / "index.html")
     current = run(identifier="PFR-current", config={"scope": "operation"})
     expected = tmp_path / "PR-1" / "PFR-current" / "index.html"
     expected.parent.mkdir(parents=True)
@@ -143,7 +143,7 @@ def test_perf_logical_stats_group_before_limit(monkeypatch):
                config={}, metrics={}, duration_ms=10, created_at=datetime(2026, 1, 1, i, tzinfo=timezone.utc)) for i in range(2)]
     current = run(identifier="PFR-parent", config={"scope": "operation", "selected_scenarios": [{}, {}],
                    "scenarios": [{"name": "场景一"}, {"name": "场景二"}]}, status="completed", metrics={}, duration_ms=50)
-    monkeypatch.setattr(reports.perf_report, "report_file", lambda project, identifier: Path("/absent") / identifier)
+    monkeypatch.setattr(reports.perf_report, "report_file", lambda project, identifier, category=None: Path("/absent") / identifier)
     result = __import__("asyncio").run(reports._perf_category_report(DB([current, *old]), uuid4(), None, "PR-1", 1))
     assert result["total_runs"] == 2
     assert result["avg_execution_ms"] == 30

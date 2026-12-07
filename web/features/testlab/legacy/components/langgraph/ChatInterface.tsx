@@ -41,6 +41,10 @@ import { useAutoSizedTextarea } from "@/lib/use-auto-sized-textarea";
 import { DshAttachmentRail, type ComposerAttachmentItem } from "@/components/chat/home/DshAttachmentRail";
 import { buildAssistantSourcesMessage, readyToSendAttachments } from "@/features/testlab/legacy/lib/composer-attachments";
 
+const COMPOSER_HEIGHT_KEY = "ai-chat:composer-height";
+const COMPOSER_MIN_HEIGHT = 70;
+const COMPOSER_MAX_HEIGHT = 200;
+
 interface ChatInterfaceProps {
   assistant: Assistant | null;
   initialPrompt?: string;
@@ -80,7 +84,12 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [input, setInput] = useState("");
-  useAutoSizedTextarea(textareaRef, input, { min: 46, max: 200, resizable: true });
+  useAutoSizedTextarea(textareaRef, input, {
+    min: COMPOSER_MIN_HEIGHT,
+    max: COMPOSER_MAX_HEIGHT,
+    resizable: true,
+    storageKey: COMPOSER_HEIGHT_KEY,
+  });
   const [attachments, setAttachments] = useState<Array<ComposerAttachmentItem & {
     file: File;
     parsedText?: string;
@@ -380,7 +389,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
   }, [lastMessageId, processedMessages.length, isLoading, scrollRef]);
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
         className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
         ref={scrollRef}
@@ -448,7 +457,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
         </div>
       </div>
 
-      <div className="flex-shrink-0 bg-background">
+      <div className="min-h-0 flex-shrink-0 bg-background">
         <div
           className={cn(
             "mx-4 mb-6 flex flex-shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-background",
@@ -664,7 +673,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
           )}
           <form
             onSubmit={handleSubmit}
-            className="relative flex flex-col gap-2 rounded-[24px] border border-[var(--border)] bg-[var(--card)] shadow-[0_1px_2px_rgba(0,0,0,0.025),0_10px_28px_-10px_rgba(0,0,0,0.08)]"
+            className="relative flex min-h-0 shrink-0 flex-col gap-2 rounded-[24px] border border-[var(--border)] bg-[var(--card)] shadow-[0_1px_2px_rgba(0,0,0,0.025),0_10px_28px_-10px_rgba(0,0,0,0.08)]"
           >
             <DshAttachmentRail
               items={attachments}
@@ -682,14 +691,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={isLoading ? "运行中..." : "发消息，或上传图片、文档"}
-              title="拖动右下角调整输入框高度"
+              title="拖动右下角调整输入框高度；超出高度的内容可滚动查看"
               aria-label="发送给AI助手的消息"
-              style={{ maxHeight: "65vh" }}
-              className="font-inherit min-h-9 flex-1 resize-y overflow-hidden border-0 bg-transparent px-[14px] pb-0 pt-2 text-sm leading-6 text-primary outline-none placeholder:text-tertiary"
+              style={{ minHeight: COMPOSER_MIN_HEIGHT, maxHeight: "65vh" }}
+              className="font-inherit w-full flex-none resize-y overflow-hidden border-0 bg-transparent px-[14px] pb-1 pt-2 text-sm leading-6 text-primary outline-none placeholder:text-tertiary"
               rows={1}
             />
-            <div className="flex flex-wrap items-center justify-between gap-3 p-2">
-              <div className="flex items-center gap-2">
+            <div className="flex flex-nowrap items-center justify-between gap-2 p-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -712,8 +721,8 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
                   {uploadBusy ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
                 </Button>
               </div>
-              <div className="flex items-center gap-3">
-                <span className="max-w-48 truncate text-[12px] text-muted-foreground" title={assistant?.name || "AI助手"}>
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+                <span className="hidden min-w-0 truncate text-[12px] text-muted-foreground sm:block" title={assistant?.name || "AI助手"}>
                   {assistant?.name || "AI助手"}
                 </span>
                 <Button
@@ -722,7 +731,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
                   aria-label={isLoading ? "停止" : "发送消息"}
                   onClick={isLoading ? stopStream : handleSubmit}
                   disabled={!isLoading && (submitDisabled || attachmentsPending || (!input.trim() && attachments.length === 0))}
-                  className="h-8 w-8 rounded-full p-0"
+                  className="h-8 w-8 shrink-0 rounded-full p-0"
                 >
                   {isLoading ? <Square size={14} /> : <ArrowUp size={17} />}
                 </Button>

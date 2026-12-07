@@ -83,7 +83,7 @@ async def test_perf_one_selection_creates_one_parent_and_one_report(count, monke
     monkeypatch.setattr(perf_report, "render_operation_report", Mock(return_value="reports/PR-1/PFR-parent.html"))
     calls = []
 
-    async def collect(_child_id, live, _category, config, *_args):
+    async def collect(_child_id, live, _category, config, *_args, **_kwargs):
         calls.append(config["concurrency"])
         return {"total_requests": 10, "success": 8, "failed": 2, "rps": 5.0, "p95_ms": 200}, None
 
@@ -122,7 +122,7 @@ async def test_perf_single_sweep_keeps_tiers_cooldown_and_threshold_abort_is_ter
     sleep = AsyncMock()
     monkeypatch.setattr(perf_operation.asyncio, "sleep", sleep)
 
-    async def collect(_child_id, live, _category, config, *_args):
+    async def collect(_child_id, live, _category, config, *_args, **_kwargs):
         # 真实引擎的阈值提前中止也会设置事件并以 aborted_by_thresholds 标记部分指标。
         live.cancel_event.set()
         return {"total_requests": 5, "failed": 3, "rps": 3,

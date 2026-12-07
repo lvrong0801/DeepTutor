@@ -48,7 +48,10 @@ def test_orchestrator_separates_deterministic_execution_and_incremental_explorat
     prerequisite = (root / "prerequisite/SKILL.md").read_text(encoding="utf-8")
     generator = (root / "generator/SKILL.md").read_text(encoding="utf-8")
     assert "Agent 是大脑" in router
-    assert "**直接调用 `run_webtest_suite(web_test_id=...)`**" in router
+    assert "**常规执行直接调用 `run_webtest_suite(web_test_id=...)`**" in router
+    assert "只验证指定的一条前置成功案例" in router
+    assert "list_webtest_suite_cases" in router
+    assert "不取第一条，也不退回完整套件" in router
     assert "不逐页思考" in router
     assert "只探索新增案例所需的未知页面" in router
     assert "前置脚本不自动把 pytest 的页面交给 BrowserSkill" in router

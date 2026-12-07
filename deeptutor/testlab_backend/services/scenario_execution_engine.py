@@ -377,22 +377,24 @@ class ScenarioExecutionEngine:
                 self.context.set_variable("baseUrl", base_url)
 
             # 4. 按顺序执行步骤
+            has_failed_step = False
             for step in scenario.steps:
                 result = await self._execute_step(step, run)
 
-                # 检查是否需要停止
-                if result.status == "failed" and not step.continue_on_failure:
-                    run.status = "failed"
-                    run.error_message = f"步骤 {step.step_order} 失败: {result.error_message}"
-                    break
+                # 继续执行仅用于收集后续步骤证据，不能抹去当前失败。
+                if result.status in {"failed", "error"}:
+                    if not has_failed_step:
+                        run.error_message = f"步骤 {step.step_order} 失败: {result.error_message}"
+                    has_failed_step = True
+                    if not step.continue_on_failure:
+                        break
 
                 # 应用延迟
                 if step.delay_ms > 0:
                     await asyncio.sleep(step.delay_ms / 1000.0)
 
-            # 5. 完成执行
-            if run.status != "failed":
-                run.status = "completed"
+            # 5. 完成执行：只有所有已执行步骤有效通过才标记为 completed。
+            run.status = "failed" if has_failed_step else "completed"
 
             run.completed_at = datetime.now(timezone.utc)
             run.duration_ms = int(
@@ -488,9 +490,12 @@ class ScenarioExecutionEngine:
             assertions = self._ensure_list(step.assertions)
             assertion_results = self._run_assertions(response, assertions)
 
-            # 6. 判断状态
+            # 6. 判断状态：请求完成不等于测试通过，必须至少有一条有效断言。
             status = "passed"
             error_message = None
+            if not assertion_results:
+                status = "failed"
+                error_message = "未配置有效断言，请求完成不能判定为测试通过"
             for assertion in assertion_results:
                 if not assertion["passed"]:
                     status = "failed"

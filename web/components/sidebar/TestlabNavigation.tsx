@@ -37,7 +37,6 @@ import {
   type TestlabNavGroup,
 } from "@/features/testlab/domains";
 
-const OPEN_GROUPS_KEY = "deeptutor.testlab.openGroups";
 const CURRENT_PROJECT_KEY = "deeptutor.testlab.project";
 
 // 2026-11-08 笔记本紧凑响应式(最终断点统一为 2xl): 笔记本 1366-1536 屏幕减去
@@ -52,16 +51,6 @@ const SUB_ROW =
 const LEAF_ROW =
   "flex min-h-6 2xl:min-h-7 items-center rounded-md pl-[44px] 2xl:pl-[52px] pr-2 text-[12px] 2xl:text-[12.5px] transition-colors";
 
-function readOpen(): string[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(OPEN_GROUPS_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    return Array.isArray(parsed) ? parsed.filter(item => typeof item === "string") : [];
-  } catch {
-    return [];
-  }
-}
 
 function readProject(): string {
   if (typeof window === "undefined") return "";
@@ -319,7 +308,8 @@ export function TestlabNavigation({ collapsed = false }: { collapsed?: boolean }
   const router = useRouter();
   const drawer = useSidebarDrawer();
 
-  const [openGroups, setOpenGroups] = useState<string[] | null>(null);
+  // 每次进入平台全部一级/二级菜单都默认折叠；只由用户的显式展开动作改变。
+  const [openGroups, setOpenGroups] = useState<string[]>([]);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -335,7 +325,6 @@ export function TestlabNavigation({ collapsed = false }: { collapsed?: boolean }
   // 外部存储只能在挂载后读，避免服务端与客户端首屏不一致。
   useEffect(() => {
     setStoredProject(readProject());
-    setOpenGroups(readOpen());
   }, []);
 
   // 进到某个项目里就记住它，下次从别的页面回来还落在这儿。
@@ -379,48 +368,9 @@ export function TestlabNavigation({ collapsed = false }: { collapsed?: boolean }
 
   const owner = useMemo(() => groupForProjectPath(pathname), [pathname]);
 
-  // 当前所在的一级域 +（若有）二级 sub-group 自动展开一次；只写进 openGroups，
-  // 不做强制展开，用户随后手动收起不会被顶回去。
-  useEffect(() => {
-    if (!owner) return;
-    // 找出当前路径命中的二级 sub-group（有 items 的 item），一并自动展开
-    const groupMeta = TESTLAB_NAV.find(g => g.id === owner);
-    let subId: string | null = null;
-    if (groupMeta) {
-      const match = pathname.match(/^\/testlab\/projects\/[^/]+(\/.*)?$/);
-      const rest = match?.[1] || "";
-      const sub = groupMeta.items.find(
-        item =>
-          (item.items?.length ?? 0) > 0 &&
-          rest !== item.path &&
-          rest.startsWith(`${item.path}/`) &&
-          item.items!.some(leaf => leaf.path === rest)
-      );
-      if (sub) subId = `${owner}::${sub.path}`;
-    }
-    setOpenGroups(prev => {
-      const base = prev ?? [];
-      const need: string[] = [];
-      if (!base.includes(owner)) need.push(owner);
-      if (subId && !base.includes(subId)) need.push(subId);
-      if (need.length === 0) return prev;
-      const next = [...base, ...need];
-      try {
-        window.localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(next));
-      } catch {
-        /* 隐私模式写不进去不影响本次会话 */
-      }
-      return next;
-    });
-  }, [owner, pathname]);
-
+  // 路由只负责高亮，不自动展开当前域；旧 localStorage 展开清单也不再读取。
   const isOpen = useCallback(
-    (id: string) => {
-      // 首帧（openGroups 还没从 localStorage 读出来）保持测试用例默认展开，
-      // 之后完全由 openGroups 决定，手动收起任何分组（含当前所在域）都生效。
-      if (openGroups === null) return id === "test-cases";
-      return openGroups.includes(id);
-    },
+    (id: string) => openGroups.includes(id),
     [openGroups]
   );
 
@@ -431,11 +381,6 @@ export function TestlabNavigation({ collapsed = false }: { collapsed?: boolean }
         ? currentOpen.filter(item => item !== id)
         : [...currentOpen, id];
       setOpenGroups(next);
-      try {
-        window.localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(next));
-      } catch {
-        /* 忽略：不影响本次会话 */
-      }
     },
     [openGroups]
   );

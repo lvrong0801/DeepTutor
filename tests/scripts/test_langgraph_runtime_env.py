@@ -100,7 +100,8 @@ def test_worker_launcher_registers_only_the_single_dsh_graph_mapping(monkeypatch
     registered = json.loads(env["LANGSERVE_GRAPHS"])
     assert set(registered) == {
         "testcase_generator_agent", "chat_agent", "api_agent", "web_agent",
-        "perf_agent", "security_agent", "android_agent", "scheduler_agent", "infra_agent",
+        "perf_agent", "perf_llm_agent", "perf_business_agent",
+        "security_agent", "android_agent", "scheduler_agent", "infra_agent",
     }
     assert all(item["path"].endswith("agent.py:agent") for item in registered.values())
     assert not hasattr(startup, "AGENT_RUNTIME_ENV_KEYS")

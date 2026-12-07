@@ -1,6 +1,8 @@
 """Host-owned API candidate resolution tests; no network or production database."""
 import asyncio
 import json
+from dataclasses import replace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -107,3 +109,38 @@ def test_api_prompt_discloses_only_a_host_bound_scenario_choice():
     assert candidate["base_url"] in prompt
     assert "不得以空 base_url" in prompt
     assert candidate["base_url"] not in _platform_prompt(assets, False, {"api_execution_candidate": candidate})
+
+
+@pytest.mark.asyncio
+async def test_api_one_shot_disables_goal_auto_followup(tmp_path, monkeypatch):
+    """Use the actual API asset factory and normal render; no LLM/MCP/network."""
+    from deeptutor.testlab_backend.agents.web_mcp import dsh_assets
+    from deeptutor.testlab_backend.agents.web_mcp.dsh_driver_generic import _build_assets_for
+    from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import _load_dsh_rows
+
+    assets = replace(_build_assets_for("api_agent"), memory_ws_root=None)
+    assert assets.agent_slug == "api_agent"
+    monkeypatch.setattr(dsh_assets, "RUNTIME_ROOT", tmp_path / "runtime")
+    monkeypatch.setattr(
+        "deeptutor.testlab_backend.services.skill_evolution_service.learning_enabled",
+        AsyncMock(return_value=False),
+    )
+    prepared = await dsh_assets.prepare_runtime_config(
+        assets, False, thread_id="api-one-shot-lifecycle",
+    )
+    patch_path = await dsh_assets.render_patch_yml_for_assets(
+        assets, "api-one-shot-lifecycle", prepared=prepared,
+    )
+    rows = _load_dsh_rows(patch_path)
+    disabled = [row for row in rows if row.get("id") == "goal-round-driver"]
+    assert len(disabled) == 1 and disabled[0]["disabled"] is True
+    assert {"goal", "tool-goal", "command-goal"}.isdisjoint(
+        row.get("id") for row in rows
+    )
+    assert (prepared.execution_root / "agent_prompt.txt").read_text(
+        encoding="utf-8",
+    ).startswith("# API 自动化测试专家")
+    assert any(
+        row.get("insert", [{}])[0].get("config", {}).get("serverName") == "testlab_api"
+        for row in rows if isinstance(row.get("insert"), list)
+    )

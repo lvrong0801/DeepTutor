@@ -73,6 +73,13 @@ def _scene(tmp_path, monkeypatch, category, *, dataset=False):
             data.write_text("离线数据 prompt α\n离线数据 prompt β\n", encoding="utf-8")
             cfg["dataset_path"] = str(data)
         source = perf_evalscope.render_llm_script(SCENARIO, "离线场景", cfg, {})
+        compile(source, str(script), "exec")
+        # 独立脚本与平台共用同一实现，真实执行模板中的阈值函数而非 mock。
+        namespace = {}
+        exec(source.split("def main():", 1)[0], namespace)
+        assert namespace["evaluate_thresholds"](_llm_payload(), {"p95_ms_max": 1}) == [
+            "P95 时延 300.0ms > 阈值 1.0ms",
+        ]
     else:
         source = "print('fixture only; not executed')\n"
         script.with_name("locustfile.py").write_text("# offline locust fixture\n", encoding="utf-8")
@@ -268,14 +275,103 @@ async def test_business_collect_runs_remote_and_restores_new_evidence(monkeypatc
     allure = allure_report.run_results_dir(PROJECT, RUN, "perftest", "business")
     assert (allure / "case-result.json").is_file()
     commands = [command for _kind, command in client.commands]
-    preflight = next(command for command in commands if "import pytest, locust" in command)
-    assert "-c 'import pytest, locust'" in preflight
+    preflight = next(command for command in commands if "import locust, pytest" in command)
+    assert "-c 'import locust, pytest'" in preflight
     start = next(command for kind, command in client.commands if kind == "execute")
-    assert "setsid /bin/sh -c" in start and "cd /root/perftest/deeptutor_execution/" in start
+    assert "setsid /bin/sh -c" in start and "cd /opt/deeptutor/deeptutor_execution/" in start
+    assert "exec env PYTHONUNBUFFERED=1 EVALSCOPE_OUTPUT_DIR=" in start
+    assert "exec PYTHONUNBUFFERED=1" not in start
     assert shlex.quote(perf_ssh.DEFAULT_PYTHON) in start
     assert all("pkill" not in command for command in commands)
+    assert all("sudo" not in command for command in commands)
     assert (Path(client.puts[0][0])).name == "bundle.tar.gz"
     assert live.proc is None and client.closed
+
+
+@pytest.mark.asyncio
+async def test_non_root_sudo_upload_download_start_and_cancel_share_identity(monkeypatch, tmp_path):
+    worker = _worker(username="jstoken")
+    client = _Client(_locust_stdout(_llm_payload()), 0, _llm_evidence())
+    model_input = type("Input", (), {"write": lambda self, data: self.channel.shutdown_write(),
+                                     "flush": lambda self: None, "channel": type("Channel", (), {"shutdown_write": lambda self: None})()})()
+    def execute(command, timeout=None):
+        client.commands.append(("control", command))
+        return model_input, _CompletedStream(b'{"model_list_verified":true}', 0), _CompletedStream(b"", 0)
+    client.exec_command = execute
+    monkeypatch.setattr(client, "_deeptutor_username", worker.username, raising=False)
+    _install_fake(monkeypatch, client)
+    rel, _script = _scene(tmp_path, monkeypatch, "llm")
+    metrics, error = await perf_ssh.collect_remote_child(
+        RUN, _Live(), worker, "llm", rel, _config("llm", model="Deepseek-V4.1-Flash"), PROJECT, SCENARIO,
+    )
+    assert error is None and metrics["total_requests"] == 2
+    commands = [command for _kind, command in client.commands]
+    assert any("mkdir -p /opt/deeptutor" in command and "sudo -n" in command for command in commands)
+    assert client.puts[0][1].startswith("/tmp/deeptutor-input/jstoken/")
+    assert any("chown -R jstoken /opt/deeptutor/deeptutor_execution/" in command
+               and "本次运行" not in command and "sudo -n" in command for command in commands)
+    remote_dir = metrics["remote_execution"]["remote_dir"]
+    assert remote_dir.startswith("/opt/deeptutor/deeptutor_execution/PR-1/PS-001/")
+    assert metrics["remote_execution"]["run_uuid"] in remote_dir
+    assert [remote for remote, _local in client.gets] == [
+        remote_dir + "/evidence.tar.gz", remote_dir + "/evidence.manifest.json",
+    ]
+    assert any("/opt/deeptutor/venv/bin/python" in command and "import evalscope" in command
+               for command in commands)
+    assert any("EVALSCOPE_OUTPUT_DIR=" in command for command in commands)
+    channel = type("Channel", (), {"exit_status_ready": lambda self: False})()
+    process = perf_ssh._ChannelRemoteProcess(client, channel, _Stream(b""), 4321, worker)
+    process.terminate()
+    assert "sudo -n" in client.commands[-1][1] and "kill -TERM -- -4321" in client.commands[-1][1]
+
+
+def test_remote_model_precheck_rejects_unknown_model_or_unsafe_tier_before_ssh(monkeypatch):
+    monkeypatch.setattr(perf_ssh, "_connect", lambda _worker: pytest.fail("不得连接"))
+    for cfg in (
+        _config("llm", model="unsupported-model"),
+        _config("llm", model="Kimi-K3", concurrency=129),
+        _config("llm", model="Kimi-K3", concurrency=1, sweep_tiers=[1, 129]),
+    ):
+        with pytest.raises(perf_ssh.RemoteExecutionError):
+            asyncio.run(perf_ssh.precheck_llm_target(_worker(), cfg))
+
+
+def test_model_family_limits_accept_gateway_specific_case_but_not_exact_unknown(monkeypatch):
+    # 限额按模型族复用；网关清单仍由远端 Python 脚本逐字校验，绝不模糊放行。
+    cfg = {"model": "deepseek-v4.1-flash", "concurrency": 1}
+    from deeptutor.testlab_backend.config.settings import settings
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("offline_creds", perf_ssh.Path(settings.perf_workspace_root) / "creds.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    key = next(key for key, value in module.MODEL_IDS.items() if value.casefold() == cfg["model"].casefold())
+    assert key == "DS" and module.CONC_LIMITS[key]
+    assert cfg["model"] not in module.MODEL_IDS.values()
+
+
+@pytest.mark.asyncio
+async def test_remote_model_precheck_secret_only_goes_to_stdin(monkeypatch):
+    cfg = _config("llm", model="Deepseek-V4.1-Flash", api_key="TOP-SECRET-STDIN-ONLY")
+
+    class Input:
+        def __init__(self, channel): self.channel, self.data = channel, b""
+        def write(self, data): self.data += data
+        def flush(self): pass
+
+    channel = type("Channel", (), {"shutdown_write": lambda self: None})()
+    input_stream = Input(channel)
+    client = _Client(b'{"model_list_verified":true}', 0, (b"", b""))
+    client.stdin = input_stream
+    def execute(command, timeout=None):
+        client.commands.append(("control", command))
+        return input_stream, _CompletedStream(b'{"model_list_verified":true}', 0), _CompletedStream(b"", 0)
+    client.exec_command = execute
+    _install_fake(monkeypatch, client)
+    result = await perf_ssh.precheck_llm_target(_worker(username="jstoken"), cfg)
+    assert result["model_list_verified"]
+    assert cfg["api_key"] not in client.commands[0][1]
+    assert cfg["model"] not in client.commands[0][1]
+    assert json.loads(input_stream.data.decode())["key"] == cfg["api_key"]
 
 
 @pytest.mark.asyncio
@@ -305,6 +401,57 @@ async def test_llm_collect_rewrites_dataset_and_uses_only_evalscope_evidence_roo
     restored = tmp_path / "perftest_evalscope" / PROJECT / SCENARIO / RUN / "outputs" / SCENARIO
     assert (restored / "parallel_1" / "summary.json").is_file()
     assert not (tmp_path / "perftest_llm" / PROJECT / SCENARIO / "results").exists()
+
+
+@pytest.mark.asyncio
+async def test_llm_threshold_failure_restores_evidence_and_returns_real_metrics(monkeypatch, tmp_path):
+    rel, script = _scene(tmp_path, monkeypatch, "llm")
+    thresholds = {"p95_ms_max": 1}
+    payload = perf_evalscope.render_llm_script(
+        SCENARIO, "离线阈值场景", _config("llm"), thresholds,
+    )
+    script.write_text(payload, encoding="utf-8")
+    reasons = perf_evalscope.evaluate_thresholds(_llm_payload(), thresholds)
+    assert reasons == ["P95 时延 300.0ms > 阈值 1.0ms"]
+    client = _Client(_locust_stdout(_llm_payload()), 2, _llm_evidence())
+    _install_fake(monkeypatch, client)
+    metrics, error = await perf_ssh.collect_remote_child(
+        RUN, _Live(), _worker(), "llm", rel, _config("llm"), PROJECT, SCENARIO,
+    )
+    assert error is None
+    assert metrics["total_requests"] == 2
+    assert metrics["aborted_by_thresholds"] == reasons
+    assert metrics["remote_execution"]["remote_exit_code"] == 2
+    assert metrics["remote_execution"]["thresholds_passed"] is False
+    assert len(client.gets) == 2
+    restored = tmp_path / "perftest_evalscope" / PROJECT / SCENARIO / RUN
+    assert (restored / "outputs" / SCENARIO / "parallel_1" / "benchmark_data.db").is_file()
+
+
+@pytest.mark.asyncio
+async def test_llm_nonzero_execution_failure_does_not_restore_success_claim(monkeypatch, tmp_path):
+    rel, _script = _scene(tmp_path, monkeypatch, "llm")
+    client = _Client(_locust_stdout(_llm_payload()), 1, _llm_evidence())
+    _install_fake(monkeypatch, client)
+    metrics, error = await perf_ssh.collect_remote_child(
+        RUN, _Live(), _worker(), "llm", rel, _config("llm"), PROJECT, SCENARIO,
+    )
+    assert metrics is None and "远端执行失败(exit=1)" in error
+    assert client.gets == []
+
+
+@pytest.mark.asyncio
+async def test_remote_nonzero_error_keeps_terminal_stderr_in_run_detail(monkeypatch, tmp_path):
+    rel, _script = _scene(tmp_path, monkeypatch, "llm")
+    output = "4321\n/bin/sh: 1: exec: PYTHONUNBUFFERED=1: not found\n"
+    client = _Client(output.encode("utf-8"), 127, _llm_evidence())
+    _install_fake(monkeypatch, client)
+    metrics, error = await perf_ssh.collect_remote_child(
+        RUN, _Live(), _worker(), "llm", rel, _config("llm"), PROJECT, SCENARIO,
+    )
+    assert metrics is None
+    assert "exit=127" in error and "PYTHONUNBUFFERED=1: not found" in error
+    assert client.gets == []
 
 
 @pytest.mark.asyncio
@@ -552,6 +699,47 @@ async def test_connection_error_redacts_secret_and_does_not_run_locally(monkeypa
         )
     assert metrics is None and "mock connection failed" in error
     assert worker.password not in error and worker.password not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_worker_runtime_separates_boolean_summary_from_dependency_details(monkeypatch):
+    client = _Client(b"", 0, (b"", b""))
+    _install_fake(monkeypatch, client)
+    result = await perf_ssh.test_worker_runtime(_worker())
+    assert result["success"] is True
+    assert result["ready"] == {"llm": True, "business": True}
+    assert result["dependencies"]["llm"] == {"available": True, "error": None}
+    assert result["dependencies"]["business"] == {"available": True, "error": None}
+    assert len([command for _kind, command in client.commands]) == 2
+    assert client.closed
+
+
+@pytest.mark.asyncio
+async def test_worker_runtime_preserves_partial_categories_and_not_ready(monkeypatch):
+    client = _Client(b"", 0, (b"", b""))
+    _install_fake(monkeypatch, client)
+    commands = iter((_CompletedStream(b"", 0), _CompletedStream(b"No module locust", 1)))
+
+    def execute(command, timeout=None):
+        client.commands.append(("control", command))
+        stream = next(commands)
+        return None, stream, stream
+
+    client.exec_command = execute
+    result = await perf_ssh.test_worker_runtime(_worker())
+    assert result["success"] is True
+    assert result["ready"] == {"llm": True, "business": False}
+    assert result["dependencies"]["llm"]["available"] is True
+    assert result["dependencies"]["business"]["available"] is False
+    assert "No module locust" in result["dependencies"]["business"]["error"]
+
+
+def test_large_control_output_is_fully_consumed_but_memory_is_bounded():
+    raw = (b"0123456789abcdef" * 4096) + b"LAST"
+    stream = _Stream(raw)
+    result = perf_ssh._read_bounded(stream, limit=1024)
+    assert len(result) == 1024 and result == raw[:1024]
+    assert stream.read(1) == b""
 
 
 def test_remote_helper_sources_compile_without_executing_them():

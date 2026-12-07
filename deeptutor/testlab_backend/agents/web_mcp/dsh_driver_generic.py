@@ -600,7 +600,7 @@ def _make_runner_node(
                 context = await apply_browser_auth_context(context, required=False)
                 # Let the actual tool proxy own browser and credential discovery.
                 assets, enable_rag = await resolve_bound_mcp_assets(
-                    get_assets(slug), runtime_context=context,
+                    get_assets(slug), runtime_context=context, run_control=control,
                 )
                 assets = replace(
                     assets, prompt_loader=_scoped_prompt_loader(assets, context, enable_rag, control),
@@ -645,6 +645,7 @@ def _make_runner_node(
             try:
                 assets, enable_rag = await resolve_bound_mcp_assets(
                     get_assets(slug), runtime_context=context if slug == "web_agent" else None,
+                    run_control=control,
                 )
                 assets = replace(
                     assets, prompt_loader=_scoped_prompt_loader(assets, context, enable_rag, control),
@@ -785,17 +786,19 @@ def _make_runner_node(
                 )
         runtime_dir = _runtime_dir(thread_id)
         testcase_host = None
-        if slug == "testcase_generator_agent":
-            from deeptutor.testlab_backend.config.database import async_session_factory
-            from deeptutor.testlab_backend.provider.host_integration import (
-                prepare_testcase_host_run, revoke_testcase_host_run,
-                TestcaseHostSettings,
-            )
-            from deeptutor.testlab_backend.provider.host_integration import (
-                install_testcase_preload,
-            )
-            host_settings = TestcaseHostSettings.from_environment()
-            try:
+        from deeptutor.testlab_backend.provider.host_integration import (
+            TestcaseHostSettings, install_web_guard_preload,
+        )
+        # One trusted Node executable drives both preload resolution and the
+        # child process, regardless of whether Testcase composition is enabled.
+        host_settings = TestcaseHostSettings.from_environment()
+        try:
+            if slug == "testcase_generator_agent":
+                from deeptutor.testlab_backend.config.database import async_session_factory
+                from deeptutor.testlab_backend.provider.host_integration import (
+                    prepare_testcase_host_run, revoke_testcase_host_run,
+                    install_testcase_preload, _revoke_after_failure,
+                )
                 testcase_host = await prepare_testcase_host_run(
                     assets, prepared, session_id is None, context,
                     control.session_home or dsh_session_home(slug),
@@ -811,18 +814,13 @@ def _make_runner_node(
                         user_id=user_id, runtime_context=context,
                         model_override=model_override, enable_rag=enable_rag, prepared=prepared,
                     )
-            except BaseException:
-                cleanup_browser_secret_files(runtime_dir, prepared)
-                raise
-        try:
             execution_dir = prepared.execution_root or patch.parent
             if patch.parent != execution_dir:
                 raise RuntimeError("dsh patch 与 execution 工作区必须属于同一运行目录")
             if assets.enable_tool_guards and testcase_host is None:
-                from deeptutor.testlab_backend.provider.host_integration import (
-                    install_web_guard_preload,
+                install_web_guard_preload(
+                    execution_dir / "mcp-env.cjs", node_bin=host_settings.node_bin,
                 )
-                install_web_guard_preload(execution_dir / "mcp-env.cjs")
             if testcase_host is not None:
                 install_testcase_preload(
                     execution_dir / "mcp-env.cjs", host_settings.package_path,
@@ -832,6 +830,7 @@ def _make_runner_node(
             cfg = DshConfig(
                 dsh_patch=patch, cwd=_session_cwd(slug, thread_id), preload_script=execution_dir / "mcp-env.cjs",
                 dsh_home=control.session_home or dsh_session_home(slug),
+                node_bin=host_settings.node_bin,
             )
             executor = DshWebAgentExecutor(cfg)
             executor.protect_browser_secrets(prepared.__dict__.get(_BROWSER_SECRET_VALUES, ()))
@@ -841,28 +840,31 @@ def _make_runner_node(
             )
             if testcase_host is not None:
                 extra_env.update(testcase_host.environment)
+            # Capture initialization is also inside the grant ownership boundary;
+            # the stream finally below cannot clean a capture that never began.
+            capture = await begin_dsh_capture(
+                agent=slug, thread_id=thread_id, execution_id=prepared.execution_id,
+                artifact_dir=execution_dir / "learning", origin=control.origin,
+                skill_manifest_sha256=skill_manifest_sha256(prepared.skills_dirs),
+                learning_active=prepared.learning_active,
+            )
         except BaseException:
-            cleanup_browser_secret_files(runtime_dir, prepared)
-            if testcase_host is not None:
-                try:
-                    await revoke_testcase_host_run(
-                        testcase_host, session_factory=async_session_factory,
+            try:
+                cleanup_browser_secret_files(runtime_dir, prepared)
+            finally:
+                if testcase_host is not None:
+                    # The cancellation-shielded owner revokes this run alone and
+                    # preserves the setup/cancellation error as the caller outcome.
+                    await _revoke_after_failure(
+                        testcase_host.run_id, async_session_factory,
                     )
-                except Exception:
-                    logger.exception("[dsh-driver:%s] Host grant cleanup failed", slug)
             raise
-
-        capture = await begin_dsh_capture(
-            agent=slug, thread_id=thread_id, execution_id=prepared.execution_id,
-            artifact_dir=execution_dir / "learning", origin=control.origin,
-            skill_manifest_sha256=skill_manifest_sha256(prepared.skills_dirs),
-            learning_active=prepared.learning_active,
-        )
         texts: list[str] = []
         thinkings: list[str] = []
         tool_calls: list[tuple[str, dict]] = []
         final_text = ""
         errors: list[str] = []
+        dsh_terminal_reason: Optional[dict] = None
 
         logger.info(
             "[dsh-driver:%s] thread=%s session=%s project=%s user=%s task=%s...",
@@ -902,6 +904,14 @@ def _make_runner_node(
             async with shared_browser_lock(context):
                 async for ev in executor.stream_chat(user_text, session_id=session_id, extra_env=extra_env):
                     capture.observe(ev)
+                    if ev.type == "status" and ev.raw.get("phase") == "turn_start":
+                        dsh_terminal_reason = None
+                    elif ev.type == "status" and ev.raw.get("phase") == "turn_end":
+                        dsh_terminal_reason = (
+                            dict(ev.raw["reason"]) if isinstance(ev.raw.get("reason"), dict) else None
+                        )
+                    elif ev.type == "final" and isinstance(ev.raw.get("reason"), dict):
+                        dsh_terminal_reason = dict(ev.raw["reason"])
                     if ev.type == "session":
                         _save_session_id(slug, thread_id, ev.session_id, ev.raw.get("cwd"))
                     if ev.type == "text" and ev.text:
@@ -945,25 +955,73 @@ def _make_runner_node(
             capture_error = str(exc)
             raise
         finally:
-            # 进程/生成器清理完成后，学习记录只在本边界结束一次。
+            # Grant revocation and secret deletion are independent ordinary
+            # failures, so one failure cannot skip the other. Capture evidence
+            # is always attempted last, even if business streaming failed.
+            # Track cleanup cancellation separately and finish the remaining
+            # best-effort stages. Existing stream errors still take precedence.
+            cleanup_cancelled = False
+            capture_finish_cancelled = False
             if testcase_host is not None:
                 try:
                     await revoke_testcase_host_run(
                         testcase_host, session_factory=async_session_factory,
                     )
+                except asyncio.CancelledError:
+                    cleanup_cancelled = True
+                    logger.warning("[dsh-driver:%s] Host grant cleanup cancelled", slug)
                 except Exception as error:
                     capture_outcome = "error"
                     failure = f"testcase Host grant revoke failed: {type(error).__name__}"
                     capture_error = "; ".join(part for part in (capture_error, failure) if part)
                     errors.append(failure)
                     logger.exception("[dsh-driver:%s] Host grant revoke failed", slug)
-            cleanup_browser_secret_files(runtime_dir, prepared)
-            await finish_dsh_capture(
+            try:
+                cleanup_browser_secret_files(runtime_dir, prepared)
+            except asyncio.CancelledError:
+                cleanup_cancelled = True
+                logger.warning("[dsh-driver:%s] Browser secret cleanup cancelled", slug)
+            except Exception:
+                logger.exception("[dsh-driver:%s] Browser secret cleanup failed", slug)
+            capture_finish = asyncio.create_task(finish_dsh_capture(
                 capture, session_id=_get_session_id(slug, thread_id) or "",
                 outcome=capture_outcome, error=capture_error,
                 user_input=user_text, final_text=final_text or "\n".join(texts),
                 tool_calls=[{"name": name, **raw} for name, raw in tool_calls],
-            )
+            ))
+            while not capture_finish.done():
+                try:
+                    await asyncio.shield(capture_finish)
+                except asyncio.CancelledError:
+                    if capture_finish.done():
+                        # A failed/cancelled child also releases its shielded
+                        # waiter. Inspect that terminal result below rather
+                        # than misclassifying it as external cancellation.
+                        break
+                    capture_finish_cancelled = True
+                    logger.warning(
+                        "[dsh-driver:%s] Capture finish wait cancelled", slug,
+                    )
+                except Exception:
+                    # The independent task owns the final result and its one
+                    # diagnostic record, including a user's cancellation and
+                    # a later ordinary finish failure.
+                    break
+            if capture_finish.done():
+                try:
+                    capture_finish.result()
+                except asyncio.CancelledError:
+                    capture_finish_cancelled = True
+                    logger.warning(
+                        "[dsh-driver:%s] Capture finish cancelled", slug, exc_info=True,
+                    )
+                except Exception:
+                    logger.exception("[dsh-driver:%s] Capture finish failed", slug)
+            if capture_outcome == "cancelled" or (
+                (cleanup_cancelled or capture_finish_cancelled)
+                and capture_outcome == "completed"
+            ):
+                raise asyncio.CancelledError()
 
         _emit("turn_end", {
             "session_id": _get_session_id(slug, thread_id),
@@ -991,6 +1049,7 @@ def _make_runner_node(
             ],
             "dsh_thinking_segments": len(thinkings),
             "dsh_error": error_msg,
+            "dsh_terminal_reason": dsh_terminal_reason,
             "execution_id": prepared.execution_id,
             "agent_slug": slug,
         }

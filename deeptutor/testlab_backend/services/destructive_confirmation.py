@@ -18,7 +18,23 @@ PREVIEW_KEY = "testlab_destructive_preview"
 AUTHORIZATION_KEY = "_testlab_destructive_confirmation"
 PREVIEW_TTL_SECONDS = 600
 ACTIONS = frozenset({"delete_web_sub_function", "clear_web_sub_function_artifacts"})
-_TARGET = r"(?:WSF-[A-Za-z0-9-]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27})"
+_DSH_BUSINESS_TOOL_PREFIX = "mcp__testlab_biz__"
+
+
+def _operation_name(tool_name: str) -> str | None:
+    """Map a verified public DSH name back to its single supported operation."""
+    if tool_name in ACTIONS:
+        return tool_name
+    if tool_name.startswith(_DSH_BUSINESS_TOOL_PREFIX):
+        action = tool_name[len(_DSH_BUSINESS_TOOL_PREFIX):]
+        if action in ACTIONS:
+            return action
+    return None
+
+
+# Accept canonical UUIDs regardless of their first hexadecimal digit, without
+# widening WSF syntax; authorization still validates the parsed scene identity.
+_TARGET = r"(?:WSF-[A-Za-z0-9]+|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
 _CONFIRMATION = re.compile(
     r"^\s*(?:我)?(?:现在|仍然|继续)?(?:确认|批准|同意)(?:了|已确认)?(?:，|,|\s)*"
     r"(?:继续|立即|执行|进行)?(?:永久)?(?P<action>删除|清理|清空)(?:该|这个|上述|此)?"
@@ -46,13 +62,14 @@ def _preview_payload(tool_name: str, event: Any) -> dict[str, str] | None:
     if not call_id:
         return None
     # DSH call ids are opaque: the executor must correlate a result with its
-    # original tool call. A caller-chosen raw "tool" field is not proof.
-    result = raw.get("result")
+    # original tool call. Neither a raw tool name nor an attribute assigned by
+    # a fixture/caller is evidence of that trusted pipeline association.
     if isinstance(event, dict):
-        if str(event.get("tool_name") or "") != tool_name:
-            return None
-    elif getattr(event, "tool_name", None) != tool_name:
         return None
+    if (getattr(event, "tool_name_correlated", False) is not True
+            or getattr(event, "tool_name", None) != tool_name):
+        return None
+    result = raw.get("result")
     if isinstance(result, str):
         try:
             result = json.loads(result)
@@ -90,13 +107,14 @@ def record_preview(
     now: float | None = None,
 ) -> dict[str, Any] | None:
     """The first preview of a turn cannot be silently replaced by its target."""
-    if pending or tool_name not in ACTIONS:
+    action = _operation_name(tool_name)
+    if pending or action is None:
         return pending
     payload = _preview_payload(tool_name, event)
     if not payload or payload["project_identifier"] != project_identifier:
         return pending
     return {
-        **payload, "thread_id": thread_id, "user_id": user_id,
+        **payload, "action": action, "thread_id": thread_id, "user_id": user_id,
         "created_at": time.time() if now is None else now,
         "consumed": False, PREVIEW_KEY: True,
     }
@@ -159,6 +177,9 @@ def authorize_turn(
                 "action", "project_identifier", "expected_identifier",
             )},
             "sub_function_id": scene_uuid, "thread_id": thread_id,
+            # A consumed preview preserves provenance for inspection. The flag
+            # itself prevents reuse; missing fields fail validation closed.
+            "user_id": user_id, "created_at": created_at,
         }
     return None
 

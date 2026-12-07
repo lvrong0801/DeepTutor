@@ -152,6 +152,14 @@ class FolderInfo(FolderBase):
         default=None,
         description="相关资源链接"
     )
+    direct_api_endpoints_count: Optional[int] = Field(
+        default=None,
+        description="直属 API 接口数（仅用于 API_TEST 类型文件夹）"
+    )
+    api_endpoints_count: Optional[int] = Field(
+        default=None,
+        description="本文件夹及所有子文件夹的 API 接口总数（仅用于 API_TEST 类型文件夹）"
+    )
     api_endpoints: Optional[List[APIEndpointSummary]] = Field(
         default_factory=list,
         description="该文件夹下的 API 端点列表（仅用于 API_TEST 类型文件夹）"

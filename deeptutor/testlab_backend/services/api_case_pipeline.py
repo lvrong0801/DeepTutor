@@ -2,30 +2,32 @@
 API 用例生成管线
 
 四阶段任务化生成:接口调研 → 提取测试点 → 生成用例 → 生成脚本。
-- 任务与事件走进程内注册表(带事件缓冲,迟到订阅可重放)
-- LLM 调用复用 testcase_pipeline 的 _llm_json(主模型重试+备用模型兜底)
-- 用例落库 api_cases;脚本写入 workspace/apitest/tests/{项目标识}/test_<case_no>.py
+- 只有常驻 backend 持有执行器;临时 agent 工具进程经内部 REST 启动/查询。
+- 事件持久化,支持迟到的游标/SSE 重放;backend 重启明确收口为取消。
+- 文件以 case UUID 隔离;编号只用于展示,不是脚本归属依据。
 """
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import logging
-import re
-from datetime import datetime, timezone
 from pathlib import Path
+import re
 from typing import Any
 from uuid import UUID, uuid4
 
 from langchain_core.messages import HumanMessage
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from deeptutor.testlab_backend.config.database import async_session_factory
-from deeptutor.testlab_backend.config.settings import settings
 from deeptutor.testlab_backend.models.api_case import APICase
 from deeptutor.testlab_backend.models.api_endpoint import APIEndpoint
-from deeptutor.testlab_backend.models.api_test import APITest
 from deeptutor.testlab_backend.models.folder import Folder
 from deeptutor.testlab_backend.models.project import Project
+from deeptutor.testlab_backend.services.case_gen_state import (
+    TaskOwnerLost,
+    finish_task_state,
+)
 from deeptutor.testlab_backend.services.testcase_pipeline import _gather_bounded, _llm_json
 
 logger = logging.getLogger(__name__)
@@ -44,7 +46,7 @@ STAGES = [
 
 
 class _TaskEntry:
-    __slots__ = ("runner", "subscribers", "seq", "events", "info", "cancelled")
+    __slots__ = ("runner", "subscribers", "seq", "events", "info", "cancelled", "event_lock")
 
     def __init__(self, task_id: str, info: dict[str, Any]) -> None:
         self.runner: asyncio.Task | None = None
@@ -53,6 +55,9 @@ class _TaskEntry:
         self.events: list[tuple[int, dict[str, Any]]] = []
         self.info = info  # {"id", "status", "mode", "endpoint_ids", "created_at", "error"}
         self.cancelled = False
+        # Sequence allocation and persistence are one ordered operation. Parallel
+        # script tasks must not let a later seq commit before an earlier event.
+        self.event_lock = asyncio.Lock()
 
 
 class APICaseTaskManager:
@@ -79,6 +84,13 @@ class APICaseTaskManager:
             )
         ]
 
+    def release(self, task_id: str) -> None:
+        """Discard only an unstarted registration; never cancel a persisted runner."""
+        entry = self._entries.get(task_id)
+        if entry is not None and entry.runner is not None:
+            raise RuntimeError("有执行器的任务不能由读取方释放")
+        self._entries.pop(task_id, None)
+
     def has_runner(self, task_id: str) -> bool:
         entry = self._entries.get(task_id)
         return bool(entry and entry.runner and not entry.runner.done())
@@ -96,24 +108,19 @@ class APICaseTaskManager:
 
     async def emit(self, task_id: str, event_type: str, data: dict[str, Any]) -> int:
         entry = self._entries[task_id]
-        entry.seq += 1
-        frame = {"seq": entry.seq, "type": event_type, **data}
-        entry.events.append((entry.seq, frame))
-        for queue in list(entry.subscribers):
-            queue.put_nowait((entry.seq, frame))
-        # 运行状态落库(每事件心跳 updated_at;失败不扩散——持久化不挡管线)
-        try:
-            from deeptutor.testlab_backend.services.case_gen_state import touch_task_state
+        from deeptutor.testlab_backend.services.case_gen_state import append_event
 
-            stage = data.get("stage") or data.get("label")
-            await touch_task_state(
-                task_id,
-                current_stage=str(stage)[:64] if stage else None,
-                **({"status": "running"} if event_type == "stage_start" else {}),
-            )
-        except Exception:  # noqa: BLE001
-            logger.warning("case gen state touch failed for %s", task_id, exc_info=True)
-        return entry.seq
+        # State is authoritative for tools in other processes. Allocate and
+        # persist a sequence atomically within this runner, then notify viewers.
+        async with entry.event_lock:
+            entry.seq += 1
+            seq = entry.seq
+            frame = {"seq": seq, "type": event_type, **data}
+            await append_event(task_id, frame)
+            entry.events.append((seq, frame))
+            for queue in list(entry.subscribers):
+                queue.put_nowait((seq, frame))
+        return seq
 
     def request_cancel(self, task_id: str) -> bool:
         entry = self._entries.get(task_id)
@@ -326,12 +333,7 @@ async def _run_pipeline(task_id: str, payload: dict) -> None:
         case_skill = _load_api_skills("case-design")
         points_json = json.dumps(points, ensure_ascii=False)
 
-        async with async_session_factory() as session:
-            existing_count = (
-                await session.execute(
-                    select(func.count()).select_from(APICase).where(APICase.project_id == project_id)
-                )
-            ).scalar_one()
+        from deeptutor.testlab_backend.services.api_case_identity import allocate_case_no
 
         async def _gen_cases_for_point(idx: int, point: dict) -> APICase | None:
             prompt = (
@@ -347,7 +349,6 @@ async def _run_pipeline(task_id: str, payload: dict) -> None:
             if not cases:
                 return None
             c = cases[0]
-            case_no = f"AC-{existing_count + idx + 1:03d}"
             related_eps = [
                 str(ep.id) for ep, _ in endpoints
                 if f"{ep.method} {ep.path}" in (c.get("related_interface") or point.get("endpoint") or "")
@@ -356,7 +357,7 @@ async def _run_pipeline(task_id: str, payload: dict) -> None:
                 project_id=project_id,
                 user_id=user_id,
                 task_id=task_id,
-                case_no=case_no,
+                case_no=None,
                 endpoint_ids=related_eps,
                 is_scenario=True if target_scenario_name else (point.get("scope") == "scenario"),
                 title=(c.get("title") or point.get("title") or "")[:500],
@@ -379,14 +380,18 @@ async def _run_pipeline(task_id: str, payload: dict) -> None:
                 #  后端 run_case 本就不查 status,这里只是让 status 标签与"已生效"语义对齐)
                 status="adopted",
             )
+            _check_cancelled(entry)
             async with async_session_factory() as session:
+                # Number and commit in the same project-locked transaction.
+                case.case_no = await allocate_case_no(session, project_id)
                 session.add(case)
                 await session.flush()
                 await session.commit()
             return case
 
         results = await _gather_bounded(
-            [_gen_cases_for_point(i, p) for i, p in enumerate(points)]
+            [_gen_cases_for_point(i, p) for i, p in enumerate(points)],
+            propagate=(TaskOwnerLost,),
         )
         cases: list[APICase] = [c for c in results if c is not None]
         if not cases:
@@ -462,51 +467,59 @@ async def _run_pipeline(task_id: str, payload: dict) -> None:
                 + "仅返回完整 python 脚本(可带 markdown 围栏),不要其他解释。"
                 + script_skill
             )
-            code = await _generate_script(prompt)
-            slug = (case.case_no or str(case.id)[:8]).lower().replace("-", "_")
-            path = tests_dir / f"test_{slug}.py"
-            path.write_text(code, encoding="utf-8")
-            rel_path = str(path.relative_to(_APITEST_ROOT)).replace("\\", "/")
-            async with async_session_factory() as session:
-                ep_total = max(1, len(case.endpoint_ids or []))
-                api_test = APITest(
-                    project_id=project_id,
-                    identifier=f"{project.identifier}-{case.case_no or slug.upper()}",
-                    name=case.title[:200],
-                    description=f"由 API 用例设计生成,关联用例 {case.case_no}",
-                    script_path=str(path),
-                    script_format="pytest",
-                    script_language="python",
-                    test_config={"case_id": str(case.id)},
-                    generated_by_agent="api_case_pipeline",
-                    generation_params={"task_id": task_id, "mode": mode},
-                    total_endpoints=ep_total,
-                    total_scenarios=1 if case.is_scenario else 0,
+            code = ""
+            try:
+                code = await _generate_script(prompt)
+                quality_report = None
+                from deeptutor.testlab_backend.services.generated_script_quality import (
+                    validate_generated_script,
                 )
-                session.add(api_test)
-                await session.flush()
-                row = await session.get(APICase, case.id)
-                if row is not None:
-                    row.script_path = rel_path
-                    row.api_test_id = api_test.id
-                    row.script_stale = False
-                await session.commit()
+
+                quality_report = await validate_generated_script(code)
+                _check_cancelled(entry)
+                from deeptutor.testlab_backend.services.api_case_identity import publish_case_script
+
+                async with async_session_factory() as session:
+                    current_project = await session.get(Project, project_id)
+                    if current_project is None:
+                        raise ValueError("项目不存在")
+                    rel_path = await publish_case_script(
+                        session, current_project, case, _APITEST_ROOT, code,
+                        "api_case_pipeline",
+                        {"task_id": task_id, "mode": mode, "quality_check": quality_report}, task_id,
+                    )
+                await emit("script", {
+                    "case_id": str(case.id),
+                    "case_no": case.case_no,
+                    "script_path": rel_path,
+                })
+            except TaskOwnerLost:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                entry.info.setdefault("artifact_errors", []).append(
+                    f"{case.case_no}: {str(exc)[:400]}"
+                )
+                logger.warning("API case script failed for %s: %s", case.id, exc)
+                return None
             return case, rel_path
 
-        script_results = await _gather_bounded([_gen_script_for_case(c) for c in cases])
+        script_results = await _gather_bounded(
+            [_gen_script_for_case(c) for c in cases],
+            propagate=(TaskOwnerLost,),
+        )
         scripts = [s for s in script_results if s is not None]
-        for case, rel_path in scripts:
-            await emit("script", {
-                "case_id": str(case.id),
-                "case_no": case.case_no,
-                "script_path": rel_path,
-            })
+        if len(scripts) != len(cases):
+            detail = (entry.info.get("artifact_errors") or [""])[0]
+            raise ValueError(
+                f"仅 {len(scripts)}/{len(cases)} 个脚本通过质量门并保存成功，"
+                f"任务不得伪装为完整成功{('；' + detail) if detail else ''}"
+            )
         await emit("stage_end", {"stage": "scripts", "label": "生成脚本", "count": len(scripts)})
 
         entry.info["status"] = "done"
-        from deeptutor.testlab_backend.services import case_gen_state
-
-        await case_gen_state.finish_task_state(task_id, "done")
+        await finish_task_state(task_id, "done")
         await emit("summary", {
             "endpoints": len(endpoints),
             "points": len(points),
@@ -516,17 +529,18 @@ async def _run_pipeline(task_id: str, payload: dict) -> None:
         await emit("complete", {"message": f"生成完成:{len(cases)} 条用例,{len(scripts)} 个脚本"})
     except asyncio.CancelledError:
         entry.info["status"] = "cancelled"
-        from deeptutor.testlab_backend.services import case_gen_state
-
-        await case_gen_state.finish_task_state(task_id, "cancelled", "任务已取消")
+        await finish_task_state(task_id, "cancelled", "任务已取消")
         await emit("cancelled", {"message": "任务已取消"})
+        return
+    except TaskOwnerLost as exc:
+        entry.info["status"] = "cancelled"
+        entry.info["error"] = str(exc)[:500]
+        logger.warning("API case task owner lost; the recovered task must not write completion: %s", exc)
     except Exception as exc:
         logger.exception("api case pipeline failed: %s", exc)
         entry.info["status"] = "error"
         entry.info["error"] = str(exc)[:500]
-        from deeptutor.testlab_backend.services import case_gen_state
-
-        await case_gen_state.finish_task_state(task_id, "error", str(exc)[:500])
+        await finish_task_state(task_id, "error", str(exc)[:500])
         await emit("error", {"message": str(exc)[:500]})
 
 
@@ -546,7 +560,14 @@ async def create_task(project_id: UUID, user_id: UUID, payload: dict) -> dict[st
     # 运行状态落库(进程重启后可由启动疗伤扶正,2026-10-31 实案防线)
     from deeptutor.testlab_backend.services import case_gen_state
 
-    await case_gen_state.create_task_state(task_id, project_id)
+    try:
+        await case_gen_state.create_task_state(
+            task_id, project_id,
+            {**payload, "project_id": str(project_id), "user_id": str(user_id)},
+        )
+    except Exception as exc:
+        task_manager.release(task_id)
+        raise RuntimeError(f"生成任务未能持久化，未启动后台执行器: {exc}") from exc
     entry.runner = asyncio.create_task(
         _run_pipeline(task_id, {**payload, "project_id": str(project_id), "user_id": str(user_id)})
     )

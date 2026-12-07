@@ -288,8 +288,9 @@ def publish_source_report(run: Any, project_identifier: str, children: list[dict
             if sibling.is_file():
                 shutil.copyfile(sibling, target.with_name(f"{prefix}.{suffix}"))
         panel = source.with_name("panel_19.csv")
+        panel_name = "panel_19.csv" if len(records) == 1 else f"{prefix}.panel_19.csv"
         if panel.is_file():
-            shutil.copyfile(panel, target.with_name(f"{prefix}.panel_19.csv"))
+            shutil.copyfile(panel, target.with_name(panel_name))
         sources.append((str(form).upper(), str(record.get("status") or "completed"), target.with_name(f"{prefix}.html")))
     if len(records) > 1:
         import html
@@ -301,6 +302,10 @@ def publish_source_report(run: Any, project_identifier: str, children: list[dict
                     "<p>各形态使用独立自治计划、原始 SQLite 和报告；不能混合声称已证明产能极限。</p>"
                     f"<table border='1' cellpadding='9'><thead><tr><th>负载形态</th><th>状态</th><th>原报告</th></tr></thead><tbody>{body}</tbody></table></body></html>")
         target.write_text(document, encoding="utf-8")
+        # The multi-form index is a catalogue of original reports, not a new
+        # aggregate measurement. Publish the same catalogue under the standard
+        # report.html name so the report endpoint can serve it directly.
+        target.with_name("report.html").write_text(document, encoding="utf-8")
     elif not target.exists() or target.read_bytes() != sources[0][2].read_bytes():
         target.write_bytes(sources[0][2].read_bytes())
     return target.relative_to(target.parents[2]).as_posix()

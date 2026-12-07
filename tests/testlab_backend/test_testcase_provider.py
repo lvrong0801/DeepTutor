@@ -421,7 +421,9 @@ async def test_real_dsh_create_only(
 def test_peer_preload_resolution_boundaries_and_fail_closed_versions(tmp_path, monkeypatch, caplog):
     """Real Node preflight and registerHooks use one scoped peer mapping."""
     from deeptutor.testlab_backend.agents.web_mcp import dsh_executor
-    from deeptutor.testlab_backend.provider.host_integration import install_testcase_preload
+    from deeptutor.testlab_backend.provider.host_integration import (
+        install_testcase_preload, install_web_guard_preload,
+    )
 
     import os
     package = tmp_path / "plugin"
@@ -691,8 +693,34 @@ console.log('peer importer boundaries passed');
         with pytest.raises(RuntimeError, match="peer dependencies are absent"):
             install_testcase_preload(tmp_path / "bounded-error.cjs", package, node_bin=node)
     message = next(record.getMessage() for record in caplog.records if "root-cause" in record.getMessage())
-    assert "root-cause" in message and len(message) < 2400
+    assert "root-cause" in message and "exit=1" in message and len(message) < 2400
     assert not (tmp_path / "bounded-error.cjs").exists()
+
+    # The initial dsh_assets.py preload call omits node_bin. Keep it on the
+    # configured DSH runtime rather than silently selecting the host's PATH.
+    from deeptutor.testlab_backend.provider import agent_contracts
+    monkeypatch.setenv("TESTLAB_DSH_NODE_BIN", node)
+    monkeypatch.setattr(agent_contracts.shutil, "which", lambda _name: "C:/host/node.exe")
+    invoked_interpreters = []
+
+    def record_interpreter(command, **_kwargs):
+        invoked_interpreters.append(command[0])
+        return empty_process
+
+    # A host/job failure can terminate Node without writing stderr. Keep its
+    # exit status visible instead of emitting a misleading resolver-only clue.
+    empty_process = SimpleNamespace(returncode=5, stdout="", stderr="")
+    monkeypatch.setattr(subprocess, "run", record_interpreter)
+    caplog.clear()
+    with caplog.at_level("ERROR", logger="deeptutor.testlab_backend.provider.host_integration"):
+        with pytest.raises(RuntimeError, match="peer dependencies are absent"):
+            install_web_guard_preload(tmp_path / "empty-stderr.cjs")
+    assert invoked_interpreters == [node]
+    assert any(
+        "exit=5" in record.getMessage() and "<empty stderr>" in record.getMessage()
+        for record in caplog.records
+    )
+    assert not (tmp_path / "empty-stderr.cjs").exists()
 
 
 @pytest.mark.asyncio

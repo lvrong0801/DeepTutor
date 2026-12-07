@@ -3,13 +3,16 @@
 业务场景 CRUD + 压测执行(后台 async 任务) + 运行记录查询/取消/删除 + 主页三模块看板数据。
 """
 
+import asyncio
+import json
 import re
 import uuid as uuidlib
+from types import SimpleNamespace
 from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 
@@ -17,7 +20,7 @@ from deeptutor.testlab_backend.api.deps import CurrentUserIdDep, DbSessionDep
 from deeptutor.testlab_backend.models.folder import Folder
 from deeptutor.testlab_backend.models.perf_test import PERF_CATEGORIES, PerfRun, PerfScenario
 from deeptutor.testlab_backend.models.project import Project
-from deeptutor.testlab_backend.services import perf_report, perf_runner, perf_script, perf_sweep
+from deeptutor.testlab_backend.services import perf_report, perf_runner, perf_script, perf_ssh, perf_sweep
 from deeptutor.testlab_backend.services.scenario_order import next_scenario_position, reorder_scenario_group
 
 router = APIRouter()
@@ -620,7 +623,12 @@ async def create_run(
     if running >= 3:
         raise HTTPException(status.HTTP_409_CONFLICT, "已有 3 个压测在运行,请等待完成或先取消")
 
-    result, _ = await perf_runner.start_runs(db, project, [scenario], worker=worker)
+    try:
+        result, _ = await perf_runner.start_runs(db, project, [scenario], worker=worker)
+    except perf_runner.PerfConfigError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except perf_ssh.RemoteExecutionError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     run = await _get_run(db, project, UUID(result["run_id"]))
     return {**_run_out(run), "scope": "operation", "run_id": result["run_id"]}
 
@@ -644,7 +652,12 @@ async def create_runs_batch(
     if any((scenario.config or {}).get("engine") == "capacity_framework" for scenario in scenarios):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "产能框架请单独执行并在运行按钮中确认本批模型请求，不支持混入批量执行")
 
-    result, _ = await perf_runner.start_runs(db, project, scenarios, worker=worker)
+    try:
+        result, _ = await perf_runner.start_runs(db, project, scenarios, worker=worker)
+    except perf_runner.PerfConfigError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    except perf_ssh.RemoteExecutionError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
     run = await _get_run(db, project, UUID(result["run_id"]))
     item = {**_run_out(run), "scope": "operation", "run_id": result["run_id"]}
     return {"group_id": result["run_id"], "run_id": result["run_id"], "total": len(scenarios),
@@ -680,7 +693,7 @@ def _group_entry(project_identifier: str, gid: str, runs: list[PerfRun]) -> dict
     for r in runs_sorted:
         item = _run_out(r)
         item["live"] = _live_snapshot(r)
-        item["has_report"] = perf_report.report_file(project_identifier, r.identifier).exists()
+        item["has_report"] = r.status not in {"running", "pending"}
         children.append(item)
 
     dur_ms = [r.duration_ms for r in runs_sorted if r.duration_ms]
@@ -690,9 +703,7 @@ def _group_entry(project_identifier: str, gid: str, runs: list[PerfRun]) -> dict
         # 去掉单条 run 的时间戳后缀,组成组名
         base = re.sub(r"\s*·\s*\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s*$", "", first.name)
         name = f"{base} 等 {total} 个场景 · 批量执行"
-    has_any_report = any(
-        perf_report.report_file(project_identifier, r.identifier).exists() for r in runs_sorted
-    )
+    has_any_report = all(c["has_report"] for c in children)
     return {
         "id": f"group-{gid}",
         "group_id": gid,
@@ -712,7 +723,7 @@ def _group_entry(project_identifier: str, gid: str, runs: list[PerfRun]) -> dict
         "duration_ms": max(dur_ms) if dur_ms else None,
         "created_at": created.isoformat() if created else None,
         "children": children,
-        "has_report": any(c["has_report"] for c in children),
+        "has_report": has_any_report,
         "error_message": next((r.error_message for r in runs_sorted if r.error_message), None),
     }
 
@@ -768,7 +779,7 @@ async def list_runs(
     for r in ungrouped:
         item = _run_out(r)
         item["live"] = _live_snapshot(r)
-        item["has_report"] = perf_report.report_file(project.identifier, r.identifier).exists()
+        item["has_report"] = r.status not in {"running", "pending"}
         item["is_group"] = False
         item["total"] = 1
         item["children"] = [dict(item, live=None)]
@@ -794,27 +805,98 @@ async def get_run(
     r = await _get_run(db, project, run_id)
     item = _run_out(r)
     item["live"] = _live_snapshot(r)
-    item["has_report"] = perf_report.report_file(project.identifier, r.identifier).exists()
+    item["has_report"] = r.status not in {"running", "pending"}
     return item
 
 
 @router.get("/projects/{project_identifier}/perf-runs/{run_id}/report")
 async def get_run_report(
     project_identifier: str,
-    run_id: UUID,
+    run_id: str,
     current_user_id: CurrentUserIdDep,
     db: DbSessionDep,
     download: bool = False,
+    format: str = Query("html", pattern="^(html|markdown|json|csv)$", description="报告导出格式"),
 ):
-    """运行结束自动生成的单文件 HTML 性能报告(Plotly 自包含,可离线查看)"""
+    """查看离线 HTML，或导出同一快照的 HTML / Markdown / JSON / 19 项 CSV。
+
+    group-<UUID> 是批量报告页公开使用的父记录；单记录路径保持兼容。
+    补建只格式化已保存的结果，绝不触发压测或模型请求。
+    """
+    from deeptutor.testlab_backend.services import perf_capacity, perf_report_artifacts
     project = await _resolve_project(db, project_identifier)
-    r = await _get_run(db, project, run_id)
-    path = perf_report.report_file(project.identifier, r.identifier)
-    if not path.exists():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "该运行暂无性能报告(仅已结束的运行会生成)")
-    if download:
-        return FileResponse(path, media_type="text/html", filename=f"{r.identifier}-性能报告.html")
-    return FileResponse(path, media_type="text/html")
+    if run_id.startswith("group-"):
+        try:
+            gid = str(UUID(run_id.removeprefix("group-")))
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "批量运行记录不存在") from exc
+        children = list((await db.execute(select(PerfRun).where(
+            PerfRun.project_id == project.id, PerfRun.group_id == gid,
+        ).order_by(PerfRun.created_at.asc()))).scalars().all())
+        if not children:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "批量运行记录不存在")
+        r = next((child for child in children if (child.config or {}).get("scope") == "operation"), None)
+        if r is None:
+            # Legacy atomic batches have no persisted parent row. Build a read-only
+            # view for the report URL; never add an ORM object to the session or
+            # invent an aggregate measurement from child summaries.
+            child_docs = [{
+                "identifier": child.identifier, "name": child.name, "category": child.category,
+                "scenario_identifier": (child.config or {}).get("scenario_identifier"),
+                "metrics": child.metrics or {}, "status": child.status,
+                "config": child.config or {},
+            } for child in children]
+            r = SimpleNamespace(
+                id=f"group-{gid}", group_id=gid, project_id=project.id,
+                identifier=f"PFR-BATCH-{gid[:8]}", name=f"批量执行 · {len(children)} 个场景",
+                category=children[0].category, status="completed", scenario_id=None,
+                config={"scope": "operation", "scenarios": child_docs, "_report_view_only": True},
+                metrics={}, report_path=None, duration_ms=max((c.duration_ms or 0) for c in children) or None,
+                failure_reasons=[], error_message=next((c.error_message for c in children if c.error_message), None),
+                started_at=None, finished_at=None, created_at=None,
+            )
+        active = any(child.status in {"running", "pending"} for child in children)
+        has_capacity = any(perf_capacity.is_capacity(child.config or {}) for child in children)
+    else:
+        try:
+            r = await _get_run(db, project, UUID(run_id))
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "运行记录不存在") from exc
+        active = r.status in {"running", "pending"}
+        saved_children = (r.config or {}).get("scenarios") or (r.metrics or {}).get("scenarios") or []
+        has_capacity = any(perf_capacity.is_capacity(child.get("config") or {}) for child in saved_children) or perf_capacity.is_capacity(r.config or {})
+    if active:
+        raise HTTPException(status.HTTP_409_CONFLICT, "运行尚未结束；测试报告在执行收尾时生成")
+    children = (r.config or {}).get("scenarios") or (r.metrics or {}).get("scenarios") or []
+    if has_capacity:
+        published = await asyncio.to_thread(perf_capacity.publish_source_report, r, project.identifier, children)
+        source = perf_report_artifacts.report_dir_for(r, project.identifier)
+        if published and (source / perf_report_artifacts.REPORT_FORMATS[format][0]).is_file():
+            path = source / perf_report_artifacts.REPORT_FORMATS[format][0]
+            content = await asyncio.to_thread(path.read_bytes)
+            media = perf_report_artifacts.REPORT_FORMATS[format][1]
+        else:
+            raise HTTPException(status.HTTP_404_NOT_FOUND,
+                                "该次容量扫描缺少源报告或所选导出文件；请检查证据回收，不以摘要替代原始测量")
+    else:
+        scenario = await db.get(PerfScenario, r.scenario_id) if r.scenario_id else None
+        selected = (r.config or {}).get("selected_scenarios") or []
+        snapshot = {
+            "name": scenario.name if scenario else next((item.get("name") for item in children if isinstance(item, dict)), r.name),
+            "identifier": scenario.identifier if scenario else next((item.get("scenario_identifier") for item in children if isinstance(item, dict)), ""),
+            "config": (scenario.config if scenario else next((item.get("config") for item in selected if isinstance(item, dict)), r.config)) or {},
+        }
+        try:
+            content, media, _, _ = await asyncio.to_thread(
+                perf_report_artifacts.stored_or_backfilled_report,
+                r, snapshot, project.identifier, format,
+            )
+        except (OSError, TypeError, ValueError, RuntimeError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                f"无法从该运行快照补建测试报告: {exc}") from exc
+    filename = f"{r.identifier}-性能报告.{perf_report_artifacts.REPORT_FORMATS[format][2]}"
+    headers = {"Content-Disposition": perf_report_artifacts.safe_download_name(filename)} if download else {}
+    return Response(content=content, media_type=media, headers=headers)
 
 
 @router.post("/projects/{project_identifier}/perf-runs/{run_id}/cancel")

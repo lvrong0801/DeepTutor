@@ -50,6 +50,10 @@ class MCPServerConfig(BaseModel):
     # Blocklist applied after ``enabled_tools`` — for "everything except X".
     disabled_tools: list[str] = Field(default_factory=list)
     enabled: bool = True
+    #: Agent bindings are registry metadata, not a new transport connection.
+    #: Persist them alongside the entry so editing a connection cannot discard
+    #: another agent's capability grant or trigger a shared-client reload.
+    agents: list[str] = Field(default_factory=list)
     # Self-service exception requires a matching administrator-approved origin.
     allow_private_network: bool = False
     # authentication
@@ -83,12 +87,13 @@ class MCPServerConfig(BaseModel):
     def connection_signature(self) -> str:
         """Stable fingerprint used by reload to detect changed servers.
 
-        Provenance is excluded: ``catalog_entry`` records where a definition came
-        from, not how to reach it, so stamping it onto a server that predates the
-        field must not look like a changed connection and drop a live session.
+        Provenance and agent grants are excluded: ``catalog_entry`` records where
+        a definition came from and ``agents`` records who may use it. Neither
+        changes how to reach the server, so neither may drop a live session.
         """
         data = self.model_dump(mode="json")
         data.pop("catalog_entry", None)
+        data.pop("agents", None)
         return json.dumps(data, sort_keys=True, ensure_ascii=False)
 
     def tool_allowed(self, raw_name: str, wrapped_name: str) -> bool:

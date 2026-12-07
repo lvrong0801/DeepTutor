@@ -116,6 +116,10 @@ class DshRunControl:
     skill_variant: str = "live"
     learning_enabled: bool = True
     use_business_tools: bool = True
+    # Empty retains the production registry. Evaluation entries use the raw
+    # "server__tool" spelling, never a model-visible fully-qualified alias.
+    # Repeated entries select tools on one server without broadening its scope.
+    business_mcp_allowlist: tuple[str, ...] = ()
     # 快照根下保持原技能 group 目录名，例如 <root>/chat、<root>/web_mcp。
     skills_snapshot_root: Optional[Path] = None
     # 仅供可信后端回放注入隔离主目录和工作区；普通生产保持 None。
@@ -1218,9 +1222,97 @@ def _original_transport(agent_slug: str) -> str:
     return mapped
 
 
+def _business_mcp_selection(control: DshRunControl) -> dict[str, tuple[str, ...]]:
+    """Read only the trusted evaluation control, not request/model metadata."""
+    entries = control.business_mcp_allowlist
+    if not entries:
+        return {}
+    if (
+        not isinstance(control, DshRunControl)
+        or control.origin != "evaluation" or control.learning_enabled is not False
+        or not control.use_business_tools or control.session_home is None
+        or not isinstance(entries, tuple)
+    ):
+        raise ValueError("业务工具白名单只用于带独立会话目录的关闭学习隔离评估")
+    selected: dict[str, list[str]] = {}
+    for entry in entries:
+        if not isinstance(entry, str) or not re.fullmatch(
+            r"[a-z0-9_]+__[a-z0-9_]+", entry,
+        ):
+            raise ValueError("业务工具白名单必须使用 server__raw_tool 格式")
+        server, tool = entry.split("__", 1)
+        selected.setdefault(server, [])
+        if tool not in selected[server]:
+            selected[server].append(tool)
+    return {server: tuple(tools) for server, tools in selected.items()}
+
+
+def _restrict_business_server(server: dict, tools: tuple[str, ...]) -> dict:
+    """Constrain a declared bridge definition; never synthesize a new server."""
+    name = str(server.get("name") or "")
+    raw = tuple(_raw_mcp_tool_names(name, list(tools)))
+    declared = set(_raw_mcp_tool_names(name, [
+        str(tool.get("name")) for tool in server.get("_tool_definitions") or []
+        if isinstance(tool, dict) and tool.get("name")
+    ] or list(server.get("enabled_tools") or [])))
+    disabled = set(_raw_mcp_tool_names(
+        name, list(server.get("disabled_tools") or []),
+    ))
+    # An unrestricted external schema cannot prove that it selected a raw tool.
+    # The original stdio bridge performs the same check against its real registry.
+    if not declared or "*" in declared:
+        raise ValueError(f"白名单外部服务器 {name!r} 必须已声明可核验的工具集合")
+    unknown = [tool for tool in raw if tool not in declared or tool in disabled]
+    if unknown:
+        raise ValueError(f"白名单包含 {name!r} 中未知或已禁用的工具: {unknown}")
+    return {
+        **server, "transport": server.get("transport") or "stdio",
+        "enabled_tools": list(raw), "disabled_tools": sorted(disabled),
+    }
+
+
 def _assets_for_run_control(
     assets: DshAgentAssets, control: DshRunControl,
 ) -> DshAgentAssets:
+    selected = _business_mcp_selection(control)
+    if selected:
+        servers = _copy_servers(assets)
+        if len({server.get("name") for server in servers}) != len(servers):
+            raise ValueError("业务工具白名单要求静态服务器名称唯一")
+        if any(str(server.get("name")) in {
+            assets.biz_mcp_server_name, "testlab_platform",
+        } for server in servers):
+            raise ValueError("内置保留名称不得冒充外部服务器")
+        scoped = []
+        for server in servers:
+            name = str(server.get("name") or "")
+            if name in selected:
+                scoped.append(_restrict_business_server(server, selected[name]))
+        original_tools = selected.get(assets.biz_mcp_server_name, ())
+        if original_tools and (
+            not assets.biz_mcp_url and not assets.inherit_mcp_bindings
+        ):
+            raise ValueError("白名单要求的正式业务桥当前未配置")
+        if original_tools:
+            # Fail closed with the actual sync/async business registry. This
+            # runs locally; it neither contacts dynamic MCP nor opens a browser.
+            configured = replace(assets, biz_mcp_enabled_tools=list(original_tools))
+            allowed, _ = _original_tool_filters(_original_transport(assets.agent_slug), configured)
+            unknown = [tool for tool in original_tools if tool not in allowed]
+            if unknown:
+                raise ValueError(f"白名单包含未知或已禁用的正式桥工具: {unknown}")
+        assets = replace(
+            assets,
+            biz_mcp_enabled_tools=list(original_tools) if original_tools
+            else ["__no_business_tool_selected__"],
+            extra_mcp_servers=scoped,
+            # Only a resolved static definition is eligible above. An implicit
+            # legacy URL must not be promoted to a second browser transport.
+            enable_playwright_mcp=False,
+            skills_dirs=[],
+            shared_cli_apps=False,
+        )
+
     if control.skills_snapshot_root is None:
         if control.skill_variant != "live":
             raise ValueError("指定技能变体时必须提供可信的完整快照，禁止回退 live 技能目录")
@@ -1564,8 +1656,61 @@ def _isolated_playwright_server(
 
 async def resolve_bound_mcp_assets(
     assets: DshAgentAssets, runtime_context: Optional[dict[str, str]] = None,
+    run_control: Optional[DshRunControl] = None,
 ) -> tuple[DshAgentAssets, bool]:
     """每 run 重新读取原 MCP 真源；原工具、外部 MCP 与内置 RAG 分别处理。"""
+    selected = _business_mcp_selection(run_control or DshRunControl())
+    if selected:
+        # Resolve only selected services. The original bridge validates against
+        # its local registry; selected dynamic entries are filtered BEFORE their
+        # RAG classification, HTTP self-heal, Playwright wrapping or any child.
+        builtins = {assets.biz_mcp_server_name, "testlab_platform"}
+        static_names = {server.get("name") for server in _copy_servers(assets)}
+        known_names = static_names | builtins
+        if "testlab_platform" in selected:
+            raise ValueError("白名单不得选择平台管理桥")
+        dynamic_names = set(selected) - known_names
+        if not assets.inherit_mcp_bindings and dynamic_names:
+            raise ValueError("注册动态 MCP 发现未启用时，不得凭空注入白名单服务")
+        dynamic_servers: dict[str, dict] = {}
+        if dynamic_names:
+            from deeptutor.testlab_backend.agents.tools.mcp_plugins import (
+                get_bound_mcp_servers,
+            )
+
+            for server in await get_bound_mcp_servers(assets.agent_slug):
+                if server.slug not in dynamic_names:
+                    continue  # Unrequested playwright/MCP cannot self-heal/start.
+                if server.slug in dynamic_servers:
+                    raise ValueError(f"白名单动态 MCP 名称重复: {server.slug}")
+                if server.transport not in ("stdio", "streamable_http"):
+                    raise ValueError(f"白名单不支持 MCP transport={server.transport!r}")
+                dynamic_servers[server.slug] = {
+                    "name": server.slug, "transport": server.transport,
+                    "command": server.command, "args": list(server.args or []),
+                    "url": server.url, "timeout_ms": int(
+                        server.tool_timeout_seconds or 120,
+                    ) * 1000,
+                    "enabled_tools": list(server.enabled_tools or []),
+                    "disabled_tools": list(server.disabled_tools or []),
+                    "cwd": getattr(server, "cwd", None) or str(REPO_ROOT),
+                }
+        missing = dynamic_names - dynamic_servers.keys()
+        if missing:
+            raise ValueError(f"白名单引用了未绑定的 MCP 服务器: {sorted(missing)}")
+        assets = _assets_for_run_control(assets, run_control)
+        dynamic = [
+            _restrict_business_server(server, selected[name])
+            for name, server in dynamic_servers.items()
+        ]
+        overlap = {server["name"] for server in dynamic} & {
+            server["name"] for server in _copy_servers(assets)
+        }
+        if overlap:
+            raise ValueError(f"白名单的静态/动态 MCP 定义重叠: {sorted(overlap)}")
+        return replace(assets, extra_mcp_servers=[
+            *_copy_servers(assets), *dynamic,
+        ]), False
     if not assets.inherit_mcp_bindings:
         return assets, False
     from deeptutor.testlab_backend.agents.tools.mcp_plugins import (
@@ -1860,6 +2005,10 @@ async def render_patch_yml_for_assets(
         {"id": "tool-bash", "disabled": True},
         {"id": "tool-edit_file", "disabled": True},
         {"id": "tool-fs", "disabled": True},
+        # Web/API 等交互式 one-shot headless Agent 一次只处理当前用户轮次。
+        # 保留 goal/tool-goal 状态工具和同轮子 Agent 结算，但禁止 active goal
+        # 在回答后自动开启与 headless 收尾竞争、可能没有终态的新轮次。
+        {"id": "goal-round-driver", "disabled": True},
         {"id": "sandbox-policy", "config": {"mode": "read-only",
                                             "workspaceRoot": target_dir.as_posix()}},
         {"id": "repeat-tool-reminder", "config": {

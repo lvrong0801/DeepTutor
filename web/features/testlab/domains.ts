@@ -71,6 +71,7 @@ export const TESTLAB_NAV: TestlabNavGroup[] = [
     icon: Database,
     path: "/api-tests",
     items: [
+      { label: "接口调试", path: "/api-tests" },
       { label: "数据集", path: "/api-tests/datasets" },
       { label: "场景设计", path: "/api-tests/scenarios" },
       { label: "测试报告", path: "/api-tests/reports" },

@@ -6,17 +6,21 @@ from pathlib import Path
 import pytest
 
 
-def test_web_guard_node_suite_uses_the_production_preload(tmp_path):
+def test_web_guard_node_suite_uses_the_production_preload(tmp_path, monkeypatch):
+    from deeptutor.testlab_backend.provider import agent_contracts
     from deeptutor.testlab_backend.provider.host_integration import install_web_guard_preload
 
     repo = Path(__file__).resolve().parents[4]
     package = repo / "deeptutor/testlab_backend/agents/web_mcp"
     node = "D:/Node.js/node.exe"
+    monkeypatch.setenv("TESTLAB_DSH_NODE_BIN", node)
+    monkeypatch.setattr(agent_contracts.shutil, "which", lambda _name: "C:/missing-host-node.exe")
     preload = tmp_path / "preload.cjs"
     preload.write_text("globalThis.preservedWebPreload = true;\nprocess.stdout.write('web-preload-ready\\n');\n", encoding="utf-8")
-    # This is a real manifest preflight against the pinned CLI, not a copied resolver.
+    # Match dsh_assets.py's initial no-argument preload call against the real
+    # manifest and pinned CLI. A host PATH fallback would point to a missing exe.
 
-    install_web_guard_preload(preload, package, node_bin=node)
+    install_web_guard_preload(preload, package)
     installed = preload.read_text(encoding="utf-8")
     assert installed.count("preservedWebPreload") == 1
     assert installed.count("web-preload-ready") == 1

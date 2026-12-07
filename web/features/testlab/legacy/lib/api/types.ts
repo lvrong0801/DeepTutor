@@ -98,6 +98,8 @@ export interface FolderInfo {
   sub_folders_count: number;   // 直接子文件夹数量
   hierarchy_index: number;
   links?: LinkInfo | null;
+  direct_api_endpoints_count?: number | null; // 直属 API 接口数（懒加载也可展示）
+  api_endpoints_count?: number | null; // 含所有下级文件夹的接口总数（数据库聚合）
   api_endpoints?: APIEndpointSummary[];  // API 端点列表（仅用于 API_TEST 类型文件夹）
   web_functions?: WebFunctionSummary[];  // Web 功能列表（仅用于 WEB_TEST 类型文件夹）
   total_sub_functions?: number;  // 该文件夹下所有功能的子功能总数（仅用于 WEB_TEST 类型文件夹）

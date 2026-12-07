@@ -22,8 +22,9 @@ description: 根据测试计划与结构化用例生成 python+playwright+pytest
 
 **保存协议（新建 vs 整套重建 vs 局部修改）**：
 - **新建脚本**（第一次保存）→ 不带 `expected_version`，直接保存。
-- **用户明确要求重新探索并整套重建** → 默认行为 = **整份替换当前完整计划、用例集与脚本**，不要再提示“不要覆盖”或另行询问。先 `get_artifact_content` 读取现脚本并取得 `content_version`，用 `download_web_script(script_id=<脚本附件ID>, filename="rebuild-backup")` 留存旧稿；完整计划、完整用例集和完整脚本均基于真实探索结果生成。按留存旧稿 → 整体保存新稿 → `run_webtest_suite` 正式执行 → 核对结果 → 验证成果物的顺序交付。
-- **局部修改已有脚本** → 必须先 `get_artifact_content(attachment_id=...)` 拿到 `content_version`，保存时传 `expected_version=<该值>`，只合并被修复的部分，保留其他有效用例。仅为重跑或获取 `web_test_id` 不准重存脚本。
+- **用户明确要求重新探索并整套重建、重新生成并覆盖旧脚本或替换全部成果** → 默认行为 = **整份替换当前完整计划、用例集与脚本**，不要再提示“不要覆盖”或另行询问。单独的“重新探索/复核页面/继续”不满足此条件，已有脚本先按 orchestrator 直接执行。先 `get_artifact_content` 读取现脚本并取得 `content_version`，用 `download_web_script(script_id=<脚本附件ID>, filename="rebuild-backup")` 留存旧稿；完整计划、完整用例集和完整脚本均基于真实探索结果生成。按留存旧稿 → 整体保存新稿 → `run_webtest_suite` 正式执行 → 核对结果 → 验证成果物的顺序交付。
+- **已有脚本执行通过 / 再次复核** → 不进入 generator，先读成果；没有 ID 时 `find_web_test(sub_function_id=...)`，再 `run_webtest_suite(web_test_id=...)`。不重写计划/用例/脚本，也不为取 `web_test_id` 保存；真实执行通过就是页面复核证据。
+- **局部修改已有脚本** → 只使用真实失败与 ARIA 证明的元素/交互变化；先 `get_artifact_content(attachment_id=...)` 拿到 `content_version`，保存时传 `expected_version=<该值>`，只合并被修复的部分，保留其他有效用例。仅为重跑或获取 `web_test_id` 不准重存脚本；若返回 `script_version_conflict`，重新读取最新稿并合并自己的局部修复，再用新版本保存，**不得直接用旧稿覆盖**或绕过版本保护。
 - **增量新增案例** → 读取当前完整计划、案例与脚本，只探索新增交互并合并新案例，保留全部仍有效用例及共享前置。不能把“新增案例”当整套重建，也不能重放已有登录步骤来替代 fixture/helper。保存使用最新 `expected_version`。
 - **整套重建同样受版本保护** → 保存时传读取到的 `expected_version`。若返回 `script_version_conflict`，读取并留存最新稿，核对其是否包含本场景之外的意外改动，确认完整新稿仍满足重建要求后，以新版本重试；不得使用旧版本号强行覆盖。
 - **替换边界** → 当前计划/用例用完整新集覆盖，旧 `test_*.py` 由 `save_web_test_script` 正常替换。不得为了“重新生成”调用 `clear_web_sub_function_artifacts`、清空目录、删除场景定义、其他角色成果或历史运行/报告；那些操作另有预览及确认边界。业务失败如实随结果登记，不得用 skip/弱断言掩盖。

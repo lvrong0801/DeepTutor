@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 
 from deeptutor.testlab_backend.repositories.base import BaseRepository
 from deeptutor.testlab_backend.models.folder import Folder
+from deeptutor.testlab_backend.models.folder_type import FolderType
 from deeptutor.testlab_backend.models.test_case import TestCase
 
 
@@ -160,6 +161,11 @@ class FolderRepository(BaseRepository[Folder]):
 
         # 使用递归 CTE 获取总用例数（包括所有子文件夹）
         total_cases = await self._get_total_cases_count(folder_id)
+        direct_endpoints, total_endpoints = (
+            await self._get_api_endpoint_counts(folder_id)
+            if folder.folder_type == FolderType.API_TEST
+            else (0, 0)
+        )
 # type: ignore  MS80OmFIVnBZMlhsa0pYb2phTTZlR3AxTUE9PToxZjYzMmJhZA==
 
         return {
@@ -167,7 +173,36 @@ class FolderRepository(BaseRepository[Folder]):
             "direct_cases_count": direct_cases.scalar_one(),
             "cases_count": total_cases,
             "sub_folders_count": sub_count.scalar_one(),
+            "direct_api_endpoints_count": direct_endpoints,
+            "api_endpoints_count": total_endpoints,
         }
+
+    async def _get_api_endpoint_counts(self, folder_id: UUID) -> tuple[int, int]:
+        """单独/递归统计接口，列表响应无需预先展开接口或子目录。"""
+        from deeptutor.testlab_backend.models.api_endpoint import APIEndpoint
+
+        folder_tree = select(Folder.id).where(Folder.id == folder_id).cte(
+            "folder_endpoint_tree", recursive=True
+        )
+        folder_tree = folder_tree.union_all(
+            select(Folder.id).where(Folder.parent_id == folder_tree.c.id)
+        )
+        counts = await self.session.execute(
+            select(
+                select(func.count(APIEndpoint.id))
+                .where(APIEndpoint.folder_id == folder_id)
+                .correlate(None)
+                .scalar_subquery()
+                .label("direct_count"),
+                select(func.count(APIEndpoint.id))
+                .join(folder_tree, APIEndpoint.folder_id == folder_tree.c.id)
+                .correlate(None)
+                .scalar_subquery()
+                .label("recursive_count"),
+            )
+        )
+        direct, total = counts.one()
+        return int(direct or 0), int(total or 0)
 
     async def _get_total_cases_count(self, folder_id: UUID) -> int:
         """

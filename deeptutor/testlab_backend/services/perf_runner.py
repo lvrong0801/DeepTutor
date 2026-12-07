@@ -1237,8 +1237,9 @@ async def _collect_child(run_id: str, live: LiveRun, category: str, cfg: dict,
         )
     if worker is not None:
         from deeptutor.testlab_backend.services import perf_ssh
+        # run_id 仅是执行器内部复合键；进入远端路径的标识必须是受控 child_identifier。
         return await perf_ssh.collect_remote_child(
-            run_id, live, worker, category, script_path, cfg, project_identifier, scenario_identifier,
+            child_identifier, live, worker, category, script_path, cfg, project_identifier, scenario_identifier,
         )
     if category == "agent":
         return await _builtin_collect(live, cfg, thresholds)
@@ -1545,6 +1546,19 @@ async def start_runs(db, project: Project, scenarios: list[PerfScenario],
 
     if not scenarios:
         raise ValueError("至少选择一个性能场景")
+    if worker is not None:
+        from deeptutor.testlab_backend.services import perf_ssh
+        for scenario in scenarios:
+            if scenario.category != "llm" or (scenario.config or {}).get("engine") == "capacity_framework":
+                continue
+            config = await perf_operation._prepare(project, {
+                "config": scenario.config or {}, "category": scenario.category,
+                "scenario_identifier": scenario.identifier,
+            }, worker=worker)
+            try:
+                await perf_ssh.precheck_llm_target(worker, config)
+            except perf_ssh.RemoteExecutionError as exc:
+                raise PerfConfigError(str(exc)) from exc
     for scenario in scenarios:
         # 先验证全部场景，再创建唯一父运行；不在创建、执行之间拆出第二点改动。
         normalize_config(scenario.category, scenario.config)

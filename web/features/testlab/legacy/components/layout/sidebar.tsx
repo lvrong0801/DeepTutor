@@ -155,6 +155,9 @@ export function Sidebar({
   ];
 
   const apiTestSubItems = [
+    // 原 API 测试主页即完整接口调试台，恢复为独立子入口并放在数据集上方。
+    // exact 避免数据集/场景/报告路由同时高亮接口调试。
+    { title: "接口调试", href: "/api-tests", exact: true },
     { title: "数据集", href: "/api-tests/datasets", exact: false },
     { title: "场景设计", href: "/api-tests/scenarios", exact: false },
     { title: "测试报告", href: "/api-tests/reports", exact: false },

@@ -372,19 +372,9 @@ def _parse_steps(raw: str | None) -> list[dict[str, Any]] | str:
 
 
 async def _next_case_no(db: AsyncSession, project) -> str:
-    rows = (
-        await db.execute(
-            select(APICase.case_no).where(
-                APICase.project_id == project.id, APICase.case_no.isnot(None)
-            )
-        )
-    ).scalars().all()
-    max_n = 0
-    for no in rows:
-        m = re.match(r"^AC-(\d+)$", no or "")
-        if m:
-            max_n = max(max_n, int(m.group(1)))
-    return f"AC-{max_n + 1:03d}"
+    from deeptutor.testlab_backend.services.api_case_identity import allocate_case_no
+
+    return await allocate_case_no(db, project.id)
 
 
 @tool
@@ -422,7 +412,7 @@ async def create_api_case(
         preconditions: 前置条件
         steps: 测试步骤,JSON 字符串,如 '[{"action":"调用接口","expected":"返回 200"}]'
         expected_result: 预期结果
-        test_data: 测试数据
+        test_data: 测试数据(JSON 对象或数组请序列化为 JSON 字符串)
         related_interface: 关联接口,如 "POST /admin/users"
         remarks: 备注/设计方法
         endpoint_ids: 关联接口的 endpoint_id,逗号分隔(从 list_api_endpoints/get_endpoint_details 获取);带上后脚本按接口规格生成,接口变更也会被追踪提醒,强烈建议传

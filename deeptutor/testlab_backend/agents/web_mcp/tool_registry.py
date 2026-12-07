@@ -87,7 +87,8 @@ from deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools import (
     run_webtest_suite,
     check_web_test_env,
     midscene_web_drive,
-    find_web_test
+    find_web_test,
+    list_webtest_suite_cases,
 )
 # pylint: disable  Mi80OmFIVnBZMlhsa0pYb2phTTZlbVp5UVE9PTplNzQ4MjQ2Nw==
 
@@ -137,6 +138,7 @@ def get_local_tools() -> List[BaseTool]:
         check_web_test_env,
         midscene_web_drive,
         find_web_test,
+        list_webtest_suite_cases,
 
         # 数据集(本模块)
         *make_dataset_tools("web"),
@@ -182,4 +184,5 @@ EXECUTION_TOOLS = [
     check_web_test_env,
     midscene_web_drive,
     find_web_test,
+    list_webtest_suite_cases,
 ]

@@ -54,6 +54,24 @@ def test_connection_signature_changes_with_config() -> None:
     )
 
 
+def test_agent_bindings_persist_without_reconnecting_transport() -> None:
+    config = MCPConfig(servers={
+        "service": MCPServerConfig(
+            command="fixture-server", args=["--transport"], agents=["web_agent"],
+        ),
+    })
+    serialized = config.model_dump(mode="json")
+    restored = MCPConfig.model_validate(serialized)
+    assert serialized["servers"]["service"]["agents"] == ["web_agent"]
+    assert restored.servers["service"].agents == ["web_agent"]
+    rebound = restored.servers["service"].model_copy(
+        update={"agents": ["web_agent", "chat_agent"]},
+    )
+    assert rebound.connection_signature() == restored.servers["service"].connection_signature()
+    changed_connection = rebound.model_copy(update={"args": ["--replacement"]})
+    assert changed_connection.connection_signature() != rebound.connection_signature()
+
+
 def test_server_config_strips_string_fields() -> None:
     cfg = MCPServerConfig(command="  npx  ", url="  https://example.com/mcp  ", cwd="  /tmp  ")
     assert cfg.command == "npx"

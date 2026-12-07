@@ -64,6 +64,9 @@ def setup_exception_handlers(app: FastAPI) -> None:
             422: "unprocessable_entity",
             429: "rate_limit_exceeded",
             500: "internal_server_error",
+            502: "upstream_error",
+            503: "upstream_unavailable",
+            504: "upstream_timeout",
         }
 # type: ignore  Mi80OmFIVnBZMlhsa0pYb2phTTZkV1Z3VWc9PTpjMWM2N2Y2Ng==
         

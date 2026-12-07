@@ -64,15 +64,16 @@ os.execve(sys.executable,entry+['run','--plan',str(output/'plan.json')],env)
 class _CapacityProcess(perf_ssh._ChannelRemoteProcess):
     """取消时发送源框架的 stop，而不是绕过属主状态机杀档。"""
 
-    def __init__(self, *args, plan: str, entry: str):
-        super().__init__(*args)
+    def __init__(self, *args, plan: str, entry: str, worker: Any = None):
+        super().__init__(*args, worker=worker)
         self._plan = plan
         self._entry = entry
+        self._worker = worker
 
     def terminate(self) -> None:
         if self.poll() is not None:
             return
-        command = f"{shlex.quote(perf_ssh.DEFAULT_PYTHON)} {shlex.quote(self._entry)} stop --plan {shlex.quote(self._plan)}"
+        command = perf_ssh._remote_command(f"{shlex.quote(perf_ssh.DEFAULT_PYTHON)} {shlex.quote(self._entry)} stop --plan {shlex.quote(self._plan)}", self._worker)
         rc, out, err = perf_ssh._control_command(self._client, command, timeout=30)
         if rc != 0:
             raise perf_ssh.RemoteExecutionError(f"原框架 stop 请求失败: {(err or out)[-500:]}")
@@ -82,12 +83,12 @@ class _CapacityProcess(perf_ssh._ChannelRemoteProcess):
         raise perf_ssh.RemoteExecutionError("原框架尚在处理停止清理，未伪称已停止；保留现场等待属主回执")
 
 
-def _start(client: Any, config: perf_ssh.RemoteWorkerConfig, secret: str) -> _CapacityProcess:
+def _start(client: Any, config: perf_ssh.RemoteWorkerConfig, secret: str, worker: Any) -> _CapacityProcess:
     entry = posixpath.join(config.remote_dir, "framework", "capacity.py")
     plan = posixpath.join(config.remote_dir, "results", config.scenario_identifier, config.run_identifier, "plan.json")
     # launcher 从 stdin 读密钥，再 exec 原 CLI；echo $$ 保留精确 PGID 身份。
     inner = f"echo $$; exec {shlex.quote(config.python_executable)} -c {shlex.quote(_LAUNCHER)}"
-    command = f"cd {shlex.quote(config.remote_dir)} && setsid /bin/sh -c {shlex.quote(inner)}"
+    command = perf_ssh._remote_command(f"cd {shlex.quote(config.remote_dir)} && setsid /bin/sh -c {shlex.quote(inner)}", worker)
     transport = client.get_transport()
     if transport is None:
         raise perf_ssh.RemoteExecutionError("SSH transport 不可用")
@@ -100,7 +101,7 @@ def _start(client: Any, config: perf_ssh.RemoteWorkerConfig, secret: str) -> _Ca
     if not text.strip().isdigit() or int(text.strip()) <= 0:
         channel.close()
         raise perf_ssh.RemoteExecutionError("产能远端属主未返回合法 PID")
-    process = _CapacityProcess(client, channel, stdout, int(text.strip()), plan=plan, entry=entry)
+    process = _CapacityProcess(client, channel, stdout, int(text.strip()), plan=plan, entry=entry, worker=worker)
     # Paramiko 的文件 write buffered，必须 flush；密钥绝不会放入命令或远端文件。
     stdin.write(secret.encode("utf-8") + b"\n")
     stdin.flush()
@@ -140,17 +141,14 @@ def _upload_archive(path: Path, cfg: dict, scenario: str, run: str, form: str) -
     return perf_ssh._sha256_file(path)
 
 
-def _upload_install(client: Any, archive: Path, archive_sha: str, config: perf_ssh.RemoteWorkerConfig) -> None:
+def _upload_install(client: Any, archive: Path, archive_sha: str, config: perf_ssh.RemoteWorkerConfig, worker: Any) -> None:
     remote_archive = posixpath.join(config.remote_dir, "capacity-input.tar.gz")
-    sftp = client.open_sftp()
-    try:
-        sftp.put(str(archive), remote_archive)
-        sftp.chmod(remote_archive, 0o600)
-    finally:
-        sftp.close()
-    command = (f"{shlex.quote(config.python_executable)} -c {shlex.quote(_REMOTE_INSTALL)} "
-               f"{shlex.quote(remote_archive)} {shlex.quote(config.remote_dir)} {shlex.quote(archive_sha)}")
-    perf_ssh._require_control_ok(client, command, "原产能输入包校验与解包")
+    perf_ssh._upload_file(client, worker, archive, remote_archive, config.run_uuid)
+    command = perf_ssh._remote_command(
+        f"{shlex.quote(config.python_executable)} -c {shlex.quote(_REMOTE_INSTALL)} "
+        f"{shlex.quote(remote_archive)} {shlex.quote(config.remote_dir)} {shlex.quote(archive_sha)}", worker,
+    )
+    perf_ssh._require_control_ok(client, command, "原产能输入包校验与解包", worker=worker)
 
 
 def _read_report(evidence_dir: Path, scenario: str, run: str) -> dict:
@@ -190,14 +188,11 @@ async def _collect_form_child(run_id: str, live: Any, worker: Any, cfg: dict,
             archive_sha = await asyncio.to_thread(_upload_archive, archive, cfg, scenario_identifier, str(run_id), form)
             client = await asyncio.to_thread(perf_ssh._connect, worker)
             await asyncio.to_thread(perf_ssh._require_control_ok, client,
-                f"{shlex.quote(config.python_executable)} -c {shlex.quote('import sqlite3,urllib.request,ssl')}",
-                "远端标准库依赖预检")
-            parent = posixpath.dirname(config.remote_dir)
-            await asyncio.to_thread(perf_ssh._require_control_ok, client,
-                f"mkdir -p {shlex.quote(parent)} && mkdir {shlex.quote(config.remote_dir)}",
-                "远端产能唯一运行目录创建")
-            await asyncio.to_thread(_upload_install, client, archive, archive_sha, config)
-            process = await asyncio.to_thread(_start, client, config, cfg["api_key"])
+                perf_ssh._remote_command(f"{shlex.quote(config.python_executable)} -c {shlex.quote('import sqlite3,urllib.request,ssl')}", worker),
+                "远端标准库依赖预检", worker=worker)
+            await asyncio.to_thread(perf_ssh.create_remote_run_dir, client, config, worker)
+            await asyncio.to_thread(_upload_install, client, archive, archive_sha, config, worker)
+            process = await asyncio.to_thread(_start, client, config, cfg["api_key"], worker)
             live.proc = process
             live.exec_engine = perf_capacity.ENGINE
             _pump = getattr(perf_ssh, "_pump_lines", None)
@@ -206,14 +201,14 @@ async def _collect_form_child(run_id: str, live: Any, worker: Any, cfg: dict,
             destination = perf_capacity.evidence_root(project_identifier, scenario_identifier, str(run_id))
             if rc != 0:
                 try:
-                    await asyncio.to_thread(_recover_evidence, client, config, destination)
+                    await asyncio.to_thread(_recover_evidence, client, config, destination, worker)
                 except Exception as recovery_error:
                     detail = "；本次异常尚未取得原证据目录: " + str(recovery_error)[-300:]
                 else:
                     detail = "；原状态与证据已回收"
                 tail = " ".join(getattr(live, "tail_lines", []))[-500:]
                 return None, f"原产能队列未正常结束(exit={rc}){detail}。不得自动重试。{tail}"
-            evidence = await asyncio.to_thread(_recover_evidence, client, config, destination)
+            evidence = await asyncio.to_thread(_recover_evidence, client, config, destination, worker)
             if cancel_event is not None and cancel_event.is_set():
                 return None, "已请求原框架停止；原 SQLite、状态和停止回执已回收"
             if rc != 0:
@@ -236,19 +231,20 @@ async def _collect_form_child(run_id: str, live: Any, worker: Any, cfg: dict,
             await asyncio.to_thread(client.close)
 
 
-def _recover_evidence(client: Any, config: perf_ssh.RemoteWorkerConfig, destination: Path) -> dict:
-    command = (f"cd {shlex.quote(config.remote_dir)} && {shlex.quote(config.python_executable)} "
-               f"-c {shlex.quote(perf_ssh._REMOTE_PACKAGE_EVIDENCE)} results")
-    perf_ssh._require_control_ok(client, command, "原产能证据打包")
+def _recover_evidence(client: Any, config: perf_ssh.RemoteWorkerConfig, destination: Path, worker: Any = None) -> dict:
+    if worker is None:
+        raise perf_ssh.RemoteExecutionError("回收产能证据必须绑定已选压测机")
+    command = perf_ssh._remote_command(
+        f"cd {shlex.quote(config.remote_dir)} && {shlex.quote(config.python_executable)} "
+        f"-c {shlex.quote(perf_ssh._REMOTE_PACKAGE_EVIDENCE)} results", worker,
+    )
+    perf_ssh._require_control_ok(client, command, "原产能证据打包", worker=worker)
+    perf_ssh._release_remote_run_dir(client, config, worker)
     with tempfile.TemporaryDirectory(prefix="deeptutor-capacity-evidence-") as temporary:
         staged = Path(temporary)
         archive, manifest = staged / "evidence.tar.gz", staged / "evidence.manifest.json"
-        sftp = client.open_sftp()
-        try:
-            sftp.get(posixpath.join(config.remote_dir, "evidence.tar.gz"), str(archive))
-            sftp.get(posixpath.join(config.remote_dir, "evidence.manifest.json"), str(manifest))
-        finally:
-            sftp.close()
+        for name, local in (("evidence.tar.gz", archive), ("evidence.manifest.json", manifest)):
+            perf_ssh._download_file(client, worker, posixpath.join(config.remote_dir, name), local, config.run_uuid)
         records = perf_ssh._verified_evidence(archive, manifest)
         perf_ssh._new_destination(destination, perf_domains.workspace_root_for_domain("llm"))
         extracted = staged / "extracted"

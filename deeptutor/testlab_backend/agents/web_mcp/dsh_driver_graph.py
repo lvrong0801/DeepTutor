@@ -279,7 +279,7 @@ async def _dsh_runner_node(
             from deeptutor.testlab_backend.agents.web_mcp.browser_auth import apply_browser_auth_context
             context = await apply_browser_auth_context(context, required=False)
         assets, enable_rag = await resolve_bound_mcp_assets(
-            _get_web_agent_assets(), runtime_context=context,
+            _get_web_agent_assets(), runtime_context=context, run_control=control,
         )
         # Web 原生中间件没有 RAG 开关：绑定知识库即维持其默认启用行为。
         enable_rag = context.get("enable_rag", "").strip().lower() not in ("0", "false", "no") and enable_rag
@@ -289,19 +289,20 @@ async def _dsh_runner_node(
                 assets, memory_ws_root=control.workspace_root,
                 workspace_ws_root=control.workspace_root,
             )
-        runtime_context = context
         if authorization:
-            runtime_context = {
+            context = {
                 **context,
                 "TESTLAB_DESTRUCTIVE_CONFIRMATION": json.dumps(
                     authorized_config(authorization, thread_id=thread_id), ensure_ascii=False,
                 ),
             }
         prepared = await prepare_runtime_config(
-            assets, enable_rag, runtime_context, thread_id, run_control=control,
+            assets, enable_rag, context, thread_id, run_control=control,
         )
         patch = await render_patch_yml_for_assets(
             assets, thread_id=thread_id, project_id=project_identifier, user_id=user_id,
+            # The spoken/prepared authorization and the child binding must be
+            # the same one-run scope. Plain context would issue an empty value.
             runtime_context=context, model_override=model_override, enable_rag=enable_rag,
             prepared=prepared,
         )
@@ -309,19 +310,21 @@ async def _dsh_runner_node(
         if patch.parent != execution_dir:
             raise RuntimeError("dsh patch 与 execution 工作区必须属于同一运行目录")
         from deeptutor.testlab_backend.provider.host_integration import (
-            install_web_guard_preload,
+            TestcaseHostSettings, install_web_guard_preload,
         )
-        install_web_guard_preload(execution_dir / "mcp-env.cjs")
+        node_bin = TestcaseHostSettings.from_environment().node_bin
+        install_web_guard_preload(execution_dir / "mcp-env.cjs", node_bin=node_bin)
         cfg = DshConfig(
             dsh_patch=patch, cwd=_session_cwd(thread_id),
             preload_script=execution_dir / "mcp-env.cjs",
             dsh_home=control.session_home or dsh_session_home("web_agent"),
+            node_bin=node_bin,
         )
         executor = DshWebAgentExecutor(cfg)
         executor.protect_browser_secrets(prepared.__dict__.get(_BROWSER_SECRET_VALUES, ()))
         extra_env = await build_runtime_env_for_assets(
             assets, thread_id, project_identifier, user_id,
-            runtime_context=runtime_context, model_override=model_override, enable_rag=enable_rag,
+            runtime_context=context, model_override=model_override, enable_rag=enable_rag,
             prepared=prepared,
         )
         return prepared, executor, extra_env, execution_dir
@@ -332,12 +335,17 @@ async def _dsh_runner_node(
         cleanup_browser_secret_files(runtime_dir, prepared)
         raise
 
-    capture = await begin_dsh_capture(
-        agent="web_agent", thread_id=thread_id, execution_id=prepared.execution_id,
-        artifact_dir=execution_dir / "learning",
-        origin=control.origin, learning_active=prepared.learning_active,
-        skill_manifest_sha256=skill_manifest_sha256(prepared.skills_dirs),
-    )
+    try:
+        capture = await begin_dsh_capture(
+            agent="web_agent", thread_id=thread_id, execution_id=prepared.execution_id,
+            artifact_dir=execution_dir / "learning",
+            origin=control.origin, learning_active=prepared.learning_active,
+            skill_manifest_sha256=skill_manifest_sha256(prepared.skills_dirs),
+        )
+    except BaseException:
+        # A capture that never began cannot use the stream finally below.
+        cleanup_browser_secret_files(runtime_dir, prepared)
+        raise
     # 聚合 dsh stream 为一段 final_text(注: langgraph chunk 流由外层 Pregel stream 协议处理)
     texts: list[str] = []
     thinkings: list[str] = []
@@ -345,6 +353,7 @@ async def _dsh_runner_node(
     diagnostics: list[str] = []
     final_text = ""
     errors: list[str] = []
+    dsh_terminal_reason: Optional[dict[str, Any]] = None
     pending_preview: dict[str, Any] | None = None
     preview_attempted = False
 
@@ -389,6 +398,14 @@ async def _dsh_runner_node(
         async with shared_browser_lock(context):
             async for ev in executor.stream_chat(user_text, session_id=session_id, extra_env=extra_env):
                 capture.observe(ev)
+                if ev.type == "status" and ev.raw.get("phase") == "turn_start":
+                    dsh_terminal_reason = None
+                elif ev.type == "status" and ev.raw.get("phase") == "turn_end":
+                    dsh_terminal_reason = (
+                        dict(ev.raw["reason"]) if isinstance(ev.raw.get("reason"), dict) else None
+                    )
+                elif ev.type == "final" and isinstance(ev.raw.get("reason"), dict):
+                    dsh_terminal_reason = dict(ev.raw["reason"])
                 if ev.type == "session":
                     # Capture receives a redacted raw event; never persist the
                     # redaction marker as the actual immutable session cwd.
@@ -407,7 +424,9 @@ async def _dsh_runner_node(
                         "input_preview": str(ev.raw.get("input"))[:300] if ev.raw.get("input") is not None else None,
                     })
                 elif ev.type == "tool_result":
-                    if authorization and ev.tool_name == authorization["action"]:
+                    if authorization and ev.tool_name in {
+                        authorization["action"], f"mcp__testlab_biz__{authorization['action']}",
+                    }:
                         preview_attempted = True
                     if not authorization:
                         pending_preview = record_preview(
@@ -446,14 +465,49 @@ async def _dsh_runner_node(
     finally:
         # stream_chat has already awaited its owned process cleanup before this
         # boundary is reached, including generator cancellation. Keep reports,
-        # session JSONL and other historical evidence untouched.
-        cleanup_browser_secret_files(runtime_dir, prepared)
-        await finish_dsh_capture(
+        # session JSONL and other historical evidence untouched. Auxiliary
+        # cleanup must not replace the stream result, and shielding capture
+        # preserves its one terminal record when the outer run is cancelled.
+        cleanup_cancelled = False
+        capture_finish_cancelled = False
+        try:
+            cleanup_browser_secret_files(runtime_dir, prepared)
+        except asyncio.CancelledError:
+            cleanup_cancelled = True
+            logger.warning("[dsh-driver] Browser secret cleanup cancelled")
+        except Exception:
+            logger.exception("[dsh-driver] Browser secret cleanup failed")
+        capture_finish = asyncio.create_task(finish_dsh_capture(
             capture, session_id=_get_session_id(thread_id) or "",
             outcome=capture_outcome, error=capture_error,
             user_input=user_text, final_text=final_text or "\n".join(texts),
             tool_calls=[{"name": name, **raw} for name, raw in tool_calls],
-        )
+        ))
+        while not capture_finish.done():
+            try:
+                await asyncio.shield(capture_finish)
+            except asyncio.CancelledError:
+                if capture_finish.done():
+                    # A failed child releases its waiter too; inspect its result
+                    # rather than misclassifying it as external cancellation.
+                    break
+                capture_finish_cancelled = True
+                logger.warning("[dsh-driver] Capture finish wait cancelled")
+            except Exception:
+                break
+        if capture_finish.done():
+            try:
+                capture_finish.result()
+            except asyncio.CancelledError:
+                capture_finish_cancelled = True
+                logger.warning("[dsh-driver] Capture finish cancelled", exc_info=True)
+            except Exception:
+                logger.exception("[dsh-driver] Capture finish failed")
+        if capture_outcome == "cancelled" or (
+            (cleanup_cancelled or capture_finish_cancelled)
+            and capture_outcome == "completed"
+        ):
+            raise asyncio.CancelledError()
 
     final_session_id = _get_session_id(thread_id)
     _emit("turn_end", {
@@ -484,6 +538,7 @@ async def _dsh_runner_node(
         ],
         "dsh_thinking_segments": len(thinkings),
         "dsh_error": error_msg,
+        "dsh_terminal_reason": dsh_terminal_reason,
         # Retain bounded diagnostics for security/startup acceptance; dsh can
         # exit 0 with a model answer even when every MCP plugin is inactive.
         "dsh_diagnostics": diagnostics[-20:],

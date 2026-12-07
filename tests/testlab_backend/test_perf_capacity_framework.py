@@ -231,8 +231,8 @@ async def test_missing_secret_stops_before_connection(monkeypatch):
 
 def test_cancel_targets_original_stop_cli_not_process_named_kill():
     client = Client(evidence())
-    entry = "/root/perftest/deeptutor_execution/PR-1/PS-001/uuid/framework/capacity.py"
-    plan = "/root/perftest/deeptutor_execution/PR-1/PS-001/uuid/results/PS-001/PFR-001/plan.json"
+    entry = "/opt/deeptutor/deeptutor_execution/PR-1/PS-001/uuid/framework/capacity.py"
+    plan = "/opt/deeptutor/deeptutor_execution/PR-1/PS-001/uuid/results/PS-001/PFR-001/plan.json"
     channel = Channel(client)
     channel.exit_status_ready = lambda: False
     process = perf_capacity_remote._CapacityProcess(client, channel, Stream(b""), 456, plan=plan, entry=entry)

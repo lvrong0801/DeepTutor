@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 import pytest
-from unittest.mock import patch
+import shutil
 import sys
 
 from deeptutor.runtime import source_python as bootstrap
@@ -27,8 +27,13 @@ def test_windows_uses_base_python_and_keeps_venv_packages(tmp_path, monkeypatch)
 
     assert interpreter == base / "python.exe"
     assert dependencies == [venv / "Lib" / "site-packages"]
-    env = {"PYTHONPATH": "C:/existing"}
+    env = {"PYTHONPATH": "C:/existing", "PATH": "C:/host-tools"}
+    env["SYSTEMROOT"] = r"D:\Windows"
     configure_source_runtime(env, project)
+    assert env["PATH"] == os.pathsep.join([
+        str(base), "C:/host-tools", r"D:\Windows\System32",
+        r"D:\Windows\System32\WindowsPowerShell\v1.0",
+    ])
     assert env["PYTHONPATH"].split(os.pathsep) == [
         str(project), str(venv / "Lib" / "site-packages"), "C:/existing",
     ]
@@ -37,6 +42,108 @@ def test_windows_uses_base_python_and_keeps_venv_packages(tmp_path, monkeypatch)
         str(base / "python.exe"), "-m", "deeptutor.runtime.source_python",
         "-m", "uvicorn", "app:api",
     ]
+
+
+@pytest.mark.parametrize("inherited_path", [None, "", "   "])
+def test_visible_mcp_without_path_still_has_builtin_windows_tools(
+    tmp_path, monkeypatch, inherited_path,
+):
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Windows")
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda *_args, **_kwargs: None)
+    env = {} if inherited_path is None else {"PATH": inherited_path}
+
+    configure_source_runtime(env, tmp_path)
+
+    assert env["PATH"].split(os.pathsep) == [
+        str(Path(sys.executable).parent), r"D:\Windows\System32",
+        r"D:\Windows\System32\WindowsPowerShell\v1.0",
+    ]
+
+
+def test_minimal_windows_ipc_runtime_finds_existing_bsk_in_documented_user_directory(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(os, "name", "nt")
+    profile = tmp_path / "profile"
+    cli = profile / ".local" / "bin" / "bsk.exe"
+    cli.parent.mkdir(parents=True)
+    cli.write_bytes(b"isolated CLI fixture")
+    values = {"SYSTEMROOT": r"D:\Windows", "USERPROFILE": str(profile), "PATH": r"C:\existing-tools"}
+    monkeypatch.setattr(os, "environ", values)
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda name, path=None: (
+        str(cli) if name == "bsk.exe" else None
+    ))
+    env = {"PYTHONIOENCODING": "utf-8"}
+
+    configure_source_runtime(env, tmp_path)
+
+    assert env["USERPROFILE"] == str(profile)
+    assert env["PATH"].split(os.pathsep) == [
+        str(Path(sys.executable).parent), str(cli.parent),
+        r"D:\Windows\System32", r"D:\Windows\System32\WindowsPowerShell\v1.0",
+    ]
+    assert env["PATH"].split(os.pathsep)[0] != r"C:\existing-tools"
+
+
+def test_windows_system_directories_are_not_duplicated_case_insensitively(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Windows")
+    monkeypatch.delenv("USERPROFILE", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("HOME", raising=False)
+    system32 = r"D:\Windows\System32"
+    powershell = r"D:\Windows\System32\WindowsPowerShell\v1.0"
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda *_args, **_kwargs: None)
+    env = {"PATH": os.pathsep.join([r"d:\windows\system32", powershell])}
+
+    configure_source_runtime(env, tmp_path)
+
+
+    assert env["PATH"].split(os.pathsep) == [
+        str(Path(sys.executable).parent), r"d:\windows\system32", powershell,
+    ]
+
+
+def test_minimal_windows_ipc_runtime_preserves_existing_profile_locations(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(os, "name", "nt")
+    values = {
+        "SYSTEMROOT": r"D:\Windows", "USERPROFILE": r"D:\Users\test",
+        "APPDATA": r"D:\Users\test\AppData\Roaming",
+        "LOCALAPPDATA": r"D:\Users\test\AppData\Local",
+    }
+    monkeypatch.setattr(os, "environ", values)
+    env = {"PYTHONIOENCODING": "utf-8"}
+
+    configure_source_runtime(env, tmp_path)
+
+    assert env["SystemRoot"] == r"D:\Windows"
+    assert env["USERPROFILE"] == values["USERPROFILE"]
+    assert env["HOME"] == values["USERPROFILE"]
+    assert env["APPDATA"] == values["APPDATA"]
+    assert env["LOCALAPPDATA"] == values["LOCALAPPDATA"]
+    assert "KIMI_K3_API_KEY" not in env
+
+
+def test_explicit_windows_ipc_directories_are_never_replaced(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "name", "nt")
+    env = {
+        "USERPROFILE": r"D:\Existing\Profile", "HOME": r"D:\Existing\CustomHome",
+        "APPDATA": r"D:\Existing\Roaming", "LOCALAPPDATA": r"D:\Existing\Local",
+        "SYSTEMROOT": r"D:\Windows",
+    }
+    before = dict(env)
+
+    configure_source_runtime(env, tmp_path)
+
+    assert {key: env[key] for key in before if key != "PATH"} == before
 
 
 def test_missing_venv_falls_back_to_current_interpreter(tmp_path, monkeypatch):
@@ -66,6 +173,18 @@ def test_script_bootstrap_initializes_pth_and_preserves_script_import_path(tmp_p
     assert calls == [("site", str(packages)), (str(script), "__main__")]
     assert sys.path[0] == str(script.parent)
     assert sys.argv == [str(script), "2027"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="real Windows system tool lookup")
+def test_minimal_mcp_runtime_resolves_powershell_and_preserves_python_precedence(
+    tmp_path,
+):
+    env = {"PYTHONIOENCODING": "utf-8"}
+
+    configure_source_runtime(env, tmp_path)
+
+    assert env["PATH"].split(os.pathsep)[0] == str(Path(sys.executable).parent)
+    assert shutil.which("powershell", path=env["PATH"]) is not None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="documented Windows command")

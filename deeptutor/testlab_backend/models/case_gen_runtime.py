@@ -1,25 +1,34 @@
-"""用例生成管线运行状态落库。
+"""Persistent state for backend-owned API case generation tasks."""
 
-api_case_pipeline 的 task_manager 纯内存,进程重启即亡(2026-10-31 实案:
-agent 重启后仍轮询旧 task_id,用户看成"卡生成")。该表为每个管线任务落一行
-状态(创建/心跳/终态),配合 runtime_patches._heal_case_gen_task_state
-在进程启动时把残留 running 一律扶正为 cancelled,页面与轮询立即显真相。
-"""
-
+from typing import Any
 from uuid import UUID as PyUUID
 
-from sqlalchemy import DateTime, ForeignKey, String, func
-from sqlalchemy.dialects.postgresql import UUID
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, TimestampMixin, UUIDMixin
+
+
+class CaseGenBackendOwner(Base):
+    """Exclusive live owner for this testbed's API generation task event chain."""
+
+    __tablename__ = "api_case_gen_backend_owner"
+    __table_args__ = {"comment": "短租约宿主防误取消；不代表任务跨重启续跑"}
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    generation: Mapped[int] = mapped_column(nullable=False)
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class CaseGenTaskState(Base, UUIDMixin, TimestampMixin):
     """管线任务运行状态(pending/running/done/error/cancelled)"""
 
     __tablename__ = "api_case_gen_task_state"
-    __table_args__ = {"comment": "用例生成管线运行状态(防进程重启后假 running)"}
+    __table_args__ = {"comment": "后端托管的用例生成状态与可重放事件"}
 
     task_id: Mapped[str] = mapped_column(
         String(32), nullable=False, unique=True, index=True, comment="api_case_pipeline uuid4 hex16"
@@ -34,7 +43,14 @@ class CaseGenTaskState(Base, UUIDMixin, TimestampMixin):
         String(20), nullable=False, default="pending",
         comment="pending/running/done/error/cancelled",
     )
+    owner_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    generation: Mapped[int] = mapped_column(
+        nullable=False, comment="任务权威宿主代际，已失去宿主的写入必须拒绝"
+    )
     current_stage: Mapped[str | None] = mapped_column(
         String(64), nullable=True, comment="当前阶段(research/points/cases/scripts)"
     )
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    events: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    event_seq: Mapped[int] = mapped_column(nullable=False, default=0)

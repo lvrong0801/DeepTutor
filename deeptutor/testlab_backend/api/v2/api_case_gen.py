@@ -13,7 +13,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
@@ -23,14 +23,20 @@ from deeptutor.testlab_backend.config.database import async_session_factory
 from deeptutor.testlab_backend.models.api_case import APICase
 from deeptutor.testlab_backend.models.api_endpoint import APIEndpoint
 from deeptutor.testlab_backend.models.api_scenario import APIScenario
-from deeptutor.testlab_backend.models.api_test import APITestRun
+from deeptutor.testlab_backend.models.folder import Folder
+from deeptutor.testlab_backend.models.folder_type import FolderType
 from deeptutor.testlab_backend.models.project import Project
+from deeptutor.testlab_backend.models.project_member import ProjectMember
 from deeptutor.testlab_backend.services import api_case_pipeline as pipeline
 from deeptutor.testlab_backend.services import api_case_runner as case_runner
 from deeptutor.testlab_backend.services import api_case_script_regen as script_regen
-from deeptutor.testlab_backend.services.scenario_order import next_scenario_position, reorder_scenario_group
-from deeptutor.testlab_backend.services.testcase_gen_service import resolve_project
+from deeptutor.testlab_backend.services import case_gen_state
+from deeptutor.testlab_backend.services.scenario_order import (
+    next_scenario_position,
+    reorder_scenario_group,
+)
 from deeptutor.testlab_backend.services.test_execution_aggregation import execute_api_scenarios
+from deeptutor.testlab_backend.services.testcase_gen_service import resolve_project
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +50,9 @@ class GenTaskCreate(BaseModel):
     endpoint_ids: list[str] = Field(default_factory=list)
     mode: str = Field(default="single", pattern="^(single|combined|incremental)$")
     notes: str | None = None
+    scenario_name: str | None = Field(None, max_length=200)
+    scenario_folder_id: str | None = None
+    user_id: str | None = None
 
 
 class CaseUpdate(BaseModel):
@@ -71,6 +80,20 @@ class CaseScriptUpdate(BaseModel):
     """API 用例脚本编辑保存请求体(对齐 web-tests 编辑 WEB_TEST_SCRIPT attachment 的体验)"""
 
     content: str = Field(min_length=0)
+
+
+async def _require_task_project_access(db, user_id: UUID, project) -> None:
+    member = (await db.execute(select(ProjectMember).where(
+        ProjectMember.project_id == project.id, ProjectMember.user_id == user_id,
+    ))).scalar_one_or_none()
+    if project.created_by != user_id and member is None:
+        raise HTTPException(status_code=403, detail="无权访问该项目生成任务")
+
+
+async def _require_task_project(db, user_id: UUID, project, task_id: str) -> None:
+    await _require_task_project_access(db, user_id, project)
+    if not await case_gen_state.task_in_project(task_id, project.id):
+        raise HTTPException(status_code=404, detail="任务不存在或不属于本项目")
 
 
 def _case_out(c: APICase, ep_statuses: dict[str, str] | None = None) -> dict[str, Any]:
@@ -124,10 +147,16 @@ async def _endpoint_change_statuses(db, case: APICase) -> dict[str, str]:
 async def create_gen_task(
     project_identifier: str,
     body: GenTaskCreate,
+    request: Request,
     db: DbSessionDep,
     user_id: CurrentUserIdDep,
 ):
     project = await resolve_project(db, project_identifier)
+    member = (await db.execute(select(ProjectMember).where(
+        ProjectMember.project_id == project.id, ProjectMember.user_id == user_id,
+    ))).scalar_one_or_none()
+    if project.created_by != user_id and member is None:
+        raise HTTPException(status_code=403, detail="无权创建该项目生成任务")
     endpoint_ids = list(body.endpoint_ids)
     if body.mode == "incremental" and not endpoint_ids:
         # 增量模式未指定接口时,扫描全部接口,只覆盖新增或规格已变更的
@@ -144,31 +173,76 @@ async def create_gen_task(
             raise HTTPException(status_code=400, detail="没有新增或变更的接口需要生成用例")
     if not endpoint_ids:
         raise HTTPException(status_code=400, detail="请先选择至少一个接口")
+    if len(set(endpoint_ids)) != len(endpoint_ids):
+        raise HTTPException(status_code=400, detail="接口 ID 列表包含重复项")
+    try:
+        endpoint_uuids = [UUID(value) for value in endpoint_ids]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="接口 ID 格式无效") from exc
     count = (
         await db.execute(
             select(func.count()).select_from(APIEndpoint).where(
                 APIEndpoint.project_id == project.id,
-                APIEndpoint.id.in_([UUID(x) for x in endpoint_ids]),
+                APIEndpoint.id.in_(endpoint_uuids),
             )
         )
     ).scalar_one()
     if count != len(endpoint_ids):
         raise HTTPException(status_code=400, detail="存在不属于本项目的接口 ID")
+    effective_user = user_id
+    if body.user_id:
+        try:
+            supplied_user = UUID(body.user_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="生成任务身份无效") from exc
+        internal = await case_gen_state.is_internal_task_actor(db, request, user_id)
+        if supplied_user != user_id and supplied_user != project.created_by:
+            raise HTTPException(status_code=403, detail="生成任务身份不属于当前项目")
+        if supplied_user != user_id and not internal:
+            raise HTTPException(status_code=403, detail="仅可信内部工具可使用项目创建者身份创建任务")
+        effective_user = supplied_user
+    if body.scenario_name:
+        scenes = (
+            await db.execute(
+                select(APIScenario).where(
+                    APIScenario.project_id == project.id,
+                    APIScenario.name == body.scenario_name,
+                )
+            )
+        ).scalars().all()
+        if len(scenes) != 1:
+            raise HTTPException(status_code=400, detail="目标场景不存在或不唯一")
+        if body.scenario_folder_id:
+            try:
+                folder_id = UUID(body.scenario_folder_id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="场景文件夹 ID 格式无效") from exc
+            folder = await db.get(Folder, folder_id)
+            if (
+                folder is None or folder.project_id != project.id
+                or folder.folder_type != FolderType.API_SCENARIO
+            ):
+                raise HTTPException(status_code=400, detail="场景文件夹不存在或不属于本项目")
     info = await pipeline.create_task(
-        project.id, user_id,
-        {"endpoint_ids": endpoint_ids, "mode": body.mode, "notes": body.notes},
+        project.id, effective_user,
+        {
+            "endpoint_ids": endpoint_ids, "mode": body.mode, "notes": body.notes,
+            **({"scenario_name": body.scenario_name,
+                "scenario_folder_id": body.scenario_folder_id} if body.scenario_name else {}),
+        },
     )
     return info
 
 
-@router.get("/api-case-gen/tasks", summary="生成任务列表(进程内)")
+@router.get("/api-case-gen/tasks", summary="持久化生成任务列表")
 async def list_gen_tasks(
     project_identifier: str,
     db: DbSessionDep,
     user_id: CurrentUserIdDep,
 ):
     project = await resolve_project(db, project_identifier)
-    return {"tasks": pipeline.task_manager.list_tasks(str(project.id))}
+    await _require_task_project_access(db, user_id, project)
+    return {"tasks": await case_gen_state.list_tasks(project.id)}
 
 
 @router.post("/api-case-gen/tasks/{task_id}/cancel", summary="取消生成任务")
@@ -178,7 +252,8 @@ async def cancel_gen_task(
     db: DbSessionDep,
     user_id: CurrentUserIdDep,
 ):
-    await resolve_project(db, project_identifier)
+    project = await resolve_project(db, project_identifier)
+    await _require_task_project(db, user_id, project, task_id)
     if not pipeline.task_manager.request_cancel(task_id):
         raise HTTPException(status_code=400, detail="任务不存在或已结束")
     return {"id": task_id, "status": "cancelled"}
@@ -193,50 +268,39 @@ async def gen_task_events(
     last_event_id: int = Query(0, alias="last_event_id"),
 ):
     async with async_session_factory() as db:
-        await resolve_project(db, project_identifier)
-
-    entry = pipeline.task_manager.get(task_id)
-    if not entry:
+        project = await resolve_project(db, project_identifier)
+        await _require_task_project(db, user_id, project, task_id)
+    persisted = await case_gen_state.read_events(task_id)
+    if persisted is None:
         raise HTTPException(status_code=404, detail="任务不存在")
-    queue = pipeline.task_manager.subscribe(task_id)
+    entry = pipeline.task_manager.get(task_id)
+    queue = pipeline.task_manager.subscribe(task_id) if entry is not None else None
 
     async def stream():
-        last = last_event_id
-        for seq, frame in entry.events:
-            if seq > last:
-                last = seq
-                yield f"id: {seq}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
-        if frame_terminal(entry) and not pipeline.task_manager.has_runner(task_id):
-            return
-        while True:
-            if await request.is_disconnected():
-                return
-            try:
-                seq, frame = await asyncio.wait_for(queue.get(), timeout=20)
-            except asyncio.TimeoutError:
-                if not pipeline.task_manager.has_runner(task_id):
-                    return
-                yield ": ping\n\n"
-                continue
-            if seq <= last:
-                continue
-            last = seq
-            yield f"id: {seq}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
-            if frame.get("type") in pipeline.TERMINAL_EVENTS:
-                return
-
-    def frame_terminal(e) -> bool:
-        return bool(e.events and e.events[-1][1].get("type") in pipeline.TERMINAL_EVENTS)
-
-    async def cleanup_gen():
         try:
-            async for chunk in stream():
-                yield chunk
+            last = last_event_id
+            while True:
+                state = await case_gen_state.read_events(task_id, after=last)
+                if state is None:
+                    return
+                for frame in state["events"]:
+                    last = int(frame["seq"])
+                    yield f"id: {last}\ndata: {json.dumps(frame, ensure_ascii=False)}\n\n"
+                if state["status"] in ("done", "error", "cancelled") or await request.is_disconnected():
+                    return
+                if queue is None:
+                    await asyncio.sleep(1)
+                    continue
+                try:
+                    await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
         finally:
-            pipeline.task_manager.unsubscribe(task_id, queue)
+            if entry is not None and queue is not None:
+                pipeline.task_manager.unsubscribe(task_id, queue)
 
     return StreamingResponse(
-        cleanup_gen(),
+        stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

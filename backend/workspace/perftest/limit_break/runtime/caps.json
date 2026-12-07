@@ -1,0 +1,6 @@
+{
+ "DS":       {"per_key": 0, "total": 1024, "keys_n": 1, "fallback_keys": 5, "nominal_per_key": 256},
+ "GLM":      {"per_key": 0, "total": 512,  "keys_n": 1, "fallback_keys": 5, "nominal_per_key": 256},
+ "KIMI":     {"per_key": 0, "total": 128,  "keys_n": 1, "fallback_keys": 5, "nominal_per_key": 64},
+ "KIMI_PRO": {"per_key": 0, "total": 200,  "keys_n": 1, "fallback_keys": 5, "nominal_per_key": 128}
+}

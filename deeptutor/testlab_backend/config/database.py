@@ -4,14 +4,17 @@
 管理 PostgreSQL 和 MongoDB 的连接
 """
 
+from __future__ import annotations
 
-from typing import AsyncGenerator
+from typing import TYPE_CHECKING, AsyncGenerator
 
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from deeptutor.testlab_backend.config.settings import settings
+
+if TYPE_CHECKING:
+    from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 # pylint: disable  MC80OmFIVnBZMlhsa0pYb2phTTZkelpKZEE9PToyOWNhODU3MQ==
 
 
@@ -82,7 +85,9 @@ class MongoDB:
     
     @classmethod
     async def connect(cls) -> None:
-        """建立 MongoDB 连接"""
+        """只在应用实际请求 MongoDB 时加载驱动并连接。"""
+        from motor.motor_asyncio import AsyncIOMotorClient
+
         cls.client = AsyncIOMotorClient(settings.mongodb_url)
         cls.database = cls.client[settings.mongodb_db]
 # pylint: disable  My80OmFIVnBZMlhsa0pYb2phTTZkelpKZEE9PToyOWNhODU3MQ==

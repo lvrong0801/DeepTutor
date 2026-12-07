@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 
 REPORT_DIR_NAME = "perf-reports"
 
+# 19 项面板的唯一口径在 perf_report_artifacts._panel()：复用生产
+# prod_metrics_19 的生成速率/总吞吐定义，避免这里再维护第二套映射。
+
 _METRIC_LABELS = {
     "total_requests": "总请求数",
     "success": "成功数",
@@ -261,8 +264,11 @@ def _render_sweep_tiers_section(metrics: dict[str, Any], capacity: Optional[dict
 
 def _render_sweep_charts(metrics: dict[str, Any], first: bool) -> Optional[str]:
     """sweep 分档对比图:RPS+错误率 vs 并发(上),TTFT+端到端 P95 vs 并发(下)。"""
-    import plotly.graph_objects as go
-    from plotly.subplots import make_subplots
+    try:
+        import plotly.graph_objects as go
+        from plotly.subplots import make_subplots
+    except ImportError:
+        return None
 
     tiers = metrics.get("sweep_tiers") or []
     if len(tiers) < 2:
@@ -319,13 +325,39 @@ def _render_sweep_charts(metrics: dict[str, Any], first: bool) -> Optional[str]:
     return _fig_html(fig, first=first)
 
 
+def run_report_category(run: Any) -> str | None:
+    """一次父运行只有一份报告；混合运行仍保留其全部场景明细。"""
+    from deeptutor.testlab_backend.services.perf_domains import run_domains
+
+    domains = run_domains(run)
+    return domains[0] if domains else getattr(run, "category", None)
+
+
 def _report_dir(project_identifier: str, run_identifier: str, category: str | None = None) -> Path:
-    from deeptutor.testlab_backend.services.perf_domains import workspace_root_for_domain
     return workspace_root_for_domain(category) / REPORT_DIR_NAME / project_identifier / run_identifier
 
 
 def report_file(project_identifier: str, run_identifier: str, category: str | None = None) -> Path:
     return _report_dir(project_identifier, run_identifier, category) / "index.html"
+
+
+def existing_report_file(run: Any, project_identifier: str) -> Path:
+    """读取与写入共用域路径；旧域内的历史 HTML 只读兼容，不跨项目借用。"""
+    category = run_report_category(run)
+    path = report_file(project_identifier, run.identifier, category)
+    if path.is_file():
+        return path
+    legacy = report_file(project_identifier, run.identifier)
+    if category in ("llm", "business") and legacy.is_file():
+        return legacy
+    # 早期汇总运行已持久化旧根路径，必须同时匹配项目和运行编号。
+    stored = str(getattr(run, "report_path", None) or "")
+    if (getattr(run, "config", None) or {}).get("scope") == "operation" and stored.startswith("perf-reports/"):
+        candidate = workspace_root_for_domain(None) / stored
+        expected = workspace_root_for_domain(None) / REPORT_DIR_NAME / project_identifier / run.identifier / "index.html"
+        if candidate == expected and candidate.is_file():
+            return candidate
+    return path
 
 
 def delete_run_report(project_identifier: str, run_identifier: str, category: str | None = None) -> None:
@@ -502,19 +534,29 @@ def build_report_html(
     samples: Optional[list] = None,
     gpustack_snapshots: Optional[list[dict]] = None,
 ) -> str:
-    import plotly.graph_objects as go
+    try:
+        import plotly.graph_objects as go
+    except ImportError:
+        # 文字结果与错误现场必须始终可发布；图表是增强展示，不应使整次运行没有报告。
+        go = None
+        logger.warning("plotly 未安装：本次报告仅呈现文字和指标表，不生成图表")
 
     category = run.category
     thresholds = (run.config or {}).get("thresholds") or {}
-    status_label, status_color = _STATUS_LABELS.get(run.status, (run.status, "#6b7280"))
+    if run.error_message:
+        status_label, status_color = "执行失败", "#dc2626"
+    else:
+        status_label, status_color = _STATUS_LABELS.get(run.status, (run.status, "#6b7280"))
     started, finished = _fmt_dt(run.started_at), _fmt_dt(run.finished_at)
     duration = f"{(run.duration_ms or 0) / 1000:.1f}s"
 
     # ---------- 结论区 ----------
     if run.status == "completed":
         conclusion = '<div class="banner ok">✓ 性能测试通过:全部阈值达标</div>'
+    elif run.status == "failed" and run.error_message:
+        conclusion = f'<div class="banner fail">✗ 执行失败:{html.escape(run.error_message).replace(chr(10), "<br>")}</div>'
     elif run.status == "failed":
-        items = "".join(f"<li>{r}</li>" for r in (run.failure_reasons or []))
+        items = "".join(f"<li>{html.escape(str(r))}</li>" for r in (run.failure_reasons or []))
         conclusion = f'<div class="banner fail">✗ 阈值未达标:<ul>{items}</ul></div>'
     elif run.status == "error":
         conclusion = f'<div class="banner warn">⚠ 执行错误:{run.error_message or "未知原因"}</div>'
@@ -652,7 +694,7 @@ def build_report_html(
         if actual is None:
             continue
         th_items.append((label, thresholds[th_key], actual))
-    if th_items:
+    if go is not None and th_items:
         fig = go.Figure()
         fig.add_bar(name="阈值", x=[i[0] for i in th_items], y=[i[1] for i in th_items], marker_color="#94a3b8")
         fig.add_bar(name="实测", x=[i[0] for i in th_items], y=[round(float(i[2]), 2) for i in th_items], marker_color="#2563eb")
@@ -660,7 +702,7 @@ def build_report_html(
         charts.append(_fig_html(fig, first=not charts))
 
     # ---------- 类别专属图表 ----------
-    if series and series.get("times"):
+    if go is not None and series and series.get("times"):
         times = series["times"]
         if category == "business":
             fig = go.Figure()
@@ -685,7 +727,7 @@ def build_report_html(
                                   margin=dict(t=50, b=40, l=40, r=20), height=320)
                 charts.append(_fig_html(fig, first=not charts))
 
-    if category == "agent" and samples:
+    if go is not None and category == "agent" and samples:
         latencies = sorted(s.latency_ms for s in samples if s.ok and s.latency_ms > 0)
         if latencies:
             fig = go.Figure()
@@ -695,7 +737,7 @@ def build_report_html(
             charts.append(_fig_html(fig, first=not charts))
 
     # ---------- LLM 专项指标条形图 ----------
-    if category == "llm":
+    if go is not None and category == "llm":
         llm_keys = ["ttft_avg_ms", "ttft_p90_ms", "ttft_p99_ms", "tpot_avg_ms", "itl_avg_ms", "tokens_per_sec_avg", "total_throughput_tok_s", "kv_cache_hit_rate_pct", "steady_cv_pct"]
         items = [(_METRIC_LABELS[k], metrics[k]) for k in llm_keys if metrics.get(k) is not None]
         if items:
@@ -709,7 +751,7 @@ def build_report_html(
     tok_in = metrics.get("input_tokens_total") or 0
     tok_cached = metrics.get("cached_tokens_total") or 0
     tok_out = metrics.get("output_tokens_total") or metrics.get("completion_tokens_total") or 0
-    if tok_in or tok_out:
+    if go is not None and (tok_in or tok_out):
         tok_net = max(tok_in - tok_cached, 0)
         fig = go.Figure()
         fig.add_bar(x=["Token 消耗"], y=[tok_net], name=f"净输入 ({tok_net:,})", marker_color="#2563eb")
@@ -847,7 +889,16 @@ def render_run_report(
         )
         out_file = report_file(project_identifier, run.identifier, run.category)
         out_file.parent.mkdir(parents=True, exist_ok=True)
-        out_file.write_text(html, encoding="utf-8")
+        temp = out_file.with_suffix(".tmp")
+        temp.write_text(html, encoding="utf-8")
+        temp.replace(out_file)
+        from deeptutor.testlab_backend.services import perf_report_artifacts
+        scenario = {"name": scenario_name, "identifier": scenario_identifier, "config": run.config or {}}
+        files = perf_report_artifacts.write_snapshot_reports(
+            run, scenario, project_identifier=project_identifier, history_backfill=False,
+            directory=out_file.parent,
+        )
+        logger.info("perf run %s 标准报告已发布: %d 个同源文件", run.identifier, len(files))
         rel = out_file.relative_to(out_file.parents[2]).as_posix()
         logger.info("perf run %s 报告已生成: %s (%.1f KB)", run.identifier, rel, len(html) / 1024)
         return rel
@@ -932,6 +983,13 @@ def render_operation_report(run: Any, *, project_identifier: str) -> Optional[st
         temp = out_file.with_suffix(".tmp")
         temp.write_text(report, encoding="utf-8")
         temp.replace(out_file)
+        from deeptutor.testlab_backend.services import perf_report_artifacts
+        scenario = {"name": (run.config or {}).get("batch_name") or run.name, "identifier": "", "config": run.config or {}}
+        files = perf_report_artifacts.write_snapshot_reports(
+            run, scenario, project_identifier=project_identifier, history_backfill=False,
+            directory=out_file.parent,
+        )
+        logger.info("perf 汇总运行 %s 标准报告已发布: %d 个同源文件", run.identifier, len(files))
         return out_file.relative_to(out_file.parents[2]).as_posix()
     except Exception as exc:  # noqa: BLE001
         logger.warning("perf 汇总运行 %s 报告发布失败: %s", run.identifier, exc)

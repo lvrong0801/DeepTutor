@@ -14,6 +14,7 @@ llm 场景压测走 EvalScope(evalscope.perf.main.run_perf_benchmark),以子进�
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from typing import Any
@@ -76,6 +77,32 @@ def build_evalscope_payload(cfg: dict) -> dict:
     return payload
 
 
+def evaluate_thresholds(payload: dict, thresholds: dict) -> list[str]:
+    """从原始指标推演阈值原因，同时供远端脚本和后端证据校验使用。"""
+    lat = {row.get("Percentiles"): row.get("Latency (s)")
+           for row in payload.get("percentiles") or [] if isinstance(row, dict)}
+    metrics = payload.get("metrics") or {}
+    total = metrics.get("Total Requests") or 0
+    failed = metrics.get("Failed Requests") or 0
+    error_rate = round(failed * 100 / total, 2) if total else 0.0
+    checks = [
+        ("p95_ms_max", (lat.get("95%") or 0) * 1000, "P95 时延 {m}ms > 阈值 {t}ms", True),
+        ("error_rate_max", error_rate, "错误率 {m}% > 阈值 {t}%", True),
+        ("rps_min", metrics.get("Req Throughput (req/s)"), "吞吐 {m} req/s < 阈值 {t}", False),
+        ("ttft_ms_max", metrics.get("Avg TTFT (ms)"), "平均 TTFT {m}ms > 阈值 {t}ms", True),
+        ("tokens_per_sec_min", metrics.get("Output Throughput (tok/s)"), "输出吞吐 {m} tok/s < 阈值 {t}", False),
+    ]
+    failed_reasons = []
+    for key, value, fmt, fail_when_greater in checks:
+        threshold = thresholds.get(key)
+        if threshold in (None, "") or value is None:
+            continue
+        threshold = float(threshold)
+        if (fail_when_greater and value > threshold) or (not fail_when_greater and value < threshold):
+            failed_reasons.append(fmt.format(m=value, t=threshold))
+    return failed_reasons
+
+
 _LLM_SCRIPT_TEMPLATE = '''#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """压测脚本(大模型): @@NAME@@ (@@IDENTIFIER@@)
@@ -90,7 +117,6 @@ _LLM_SCRIPT_TEMPLATE = '''#!/usr/bin/env python3
 
 import json
 import os
-import shutil
 import sys
 import traceback
 
@@ -101,14 +127,16 @@ IDENTIFIER = "@@IDENTIFIER@@"
 RESULT_PREFIX = "PERF_RESULT_JSON::"
 
 
+@@THRESHOLD_FUNCTION@@
+
+
 def main():
     from evalscope.perf.arguments import Arguments
     from evalscope.perf.main import run_perf_benchmark
 
     # evalscope 产物目录按 name+压测参数定位,重复执行会因 benchmark_data.db 已存在直接报错;
-    # 每次跑前清空上次产物,保证脚本可重复执行
-    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs", IDENTIFIER)
-    shutil.rmtree(out_dir, ignore_errors=True)
+    # 默认不清理旧输出；平台上传的 UUID 目录本身已隔离。
+    out_dir = os.path.abspath(os.environ.get("EVALSCOPE_OUTPUT_DIR", os.path.join(os.getcwd(), "outputs", IDENTIFIER)))
 
     random_mode = bool(CONFIG.get("tokenizer_path"))
     kwargs = dict(
@@ -164,11 +192,16 @@ def main():
     def _ser(obj):
         if obj is None or isinstance(obj, (dict, list)):
             return obj
+        if isinstance(obj, (str, int, float, bool)):
+            return obj
         if hasattr(obj, "to_dict"):
             return obj.to_dict()
         if hasattr(obj, "model_dump"):
             return obj.model_dump(by_alias=True)
-        return dict(obj)
+        try:
+            return dict(obj)
+        except (TypeError, ValueError):
+            return vars(obj) if hasattr(obj, "__dict__") else str(obj)
 
     run = next(iter((results or {}).values()), {})
     pct = run.get("percentiles")
@@ -181,32 +214,15 @@ def main():
     }
     print(RESULT_PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
 
-    lat = {r["Percentiles"]: r.get("Latency (s)") for r in payload["percentiles"]}
-    m = payload["metrics"]
-    total = m.get("Total Requests") or 0
-    failed_n = m.get("Failed Requests") or 0
-    error_rate = round(failed_n * 100 / total, 2) if total else 0.0
-    checks = [
-        ("p95_ms_max", (lat.get("95%") or 0) * 1000, "P95 时延 {m}ms > 阈值 {t}ms", True),
-        ("error_rate_max", error_rate, "错误率 {m}% > 阈值 {t}%", True),
-        ("rps_min", m.get("Req Throughput (req/s)"), "吞吐 {m} req/s < 阈值 {t}", False),
-        ("ttft_ms_max", m.get("Avg TTFT (ms)"), "平均 TTFT {m}ms > 阈值 {t}ms", True),
-        ("tokens_per_sec_min", m.get("Output Throughput (tok/s)"), "输出吞吐 {m} tok/s < 阈值 {t}", False),
-    ]
-    failed_reasons = []
-    for key, val, fmt, fail_when_greater in checks:
-        t = THRESHOLDS.get(key)
-        if t in (None, "") or val is None:
-            continue
-        t = float(t)
-        if (fail_when_greater and val > t) or (not fail_when_greater and val < t):
-            failed_reasons.append(fmt.format(m=val, t=t))
+    failed_reasons = evaluate_thresholds(payload, THRESHOLDS)
     if failed_reasons:
         print("阈值未达标:")
         for reason in failed_reasons:
             print(f"  - {reason}")
+        # 正常分支交付最终完整结果；失败原因另走独立日志，避免重复结果协议。
         sys.exit(2)
     print("阈值判定: 全部通过" if THRESHOLDS else "未配置阈值")
+
 
 
 if __name__ == "__main__":
@@ -225,6 +241,7 @@ def render_llm_script(scenario_identifier: str, scenario_name: str, cfg: dict, t
         .replace("@@IDENTIFIER@@", scenario_identifier)
         .replace("@@CONFIG_JSON@@", config_literal)
         .replace("@@THRESHOLDS_JSON@@", thresholds_literal)
+        .replace("@@THRESHOLD_FUNCTION@@", inspect.getsource(evaluate_thresholds))
     )
 
 

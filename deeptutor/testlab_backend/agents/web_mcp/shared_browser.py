@@ -484,6 +484,7 @@ class ChromeService:
             raise RuntimeError("旧 Chrome 缺少扩展加载或启动代际证明，拒绝复用")
         cdp = self.browser.new_browser_cdp_session()
         popup = None
+        refreshed_extension = False
         try:
             process_info = cdp.send("SystemInfo.getProcessInfo")["processInfo"]
             roots = [item for item in process_info
@@ -533,12 +534,51 @@ class ChromeService:
                         status.get("browsers") or [],
                     ):
                         raise RuntimeError("本次扩展在 daemon 中不是唯一可用实例")
-                    if (matches[0].get("extension_version") != manifest.get("version")
-                            or matches[0].get("version_skew")):
-                        raise RuntimeError("扩展页面、CDP 扩展与 daemon 版本不一致")
-                    if owner is not None and instance != owner["extension_instance"]:
+                    actual_version = str(matches[0].get("extension_version") or "")
+                    if actual_version != manifest.get("version") or matches[0].get("version_skew"):
+                        if refreshed_extension:
+                            raise RuntimeError(
+                                "扩展页面、CDP 扩展与 daemon 版本不一致"
+                                f"（磁盘={manifest.get('version')}, 页面={actual_version or '未知'}, "
+                                f"version_skew={bool(matches[0].get('version_skew'))}）"
+                            )
+                        # 旧 Chrome 复用时其内存扩展可能早于当前磁盘版本。仅在
+                        # 已核验的专用进程内重载同一官方目录；扩展实例随后仍须由
+                        # popup + daemon 独立确认，不能篡改版本号绕过门禁。
+                        loaded = cdp.send("Extensions.loadUnpacked", {"path": str(extension)})
+                        refreshed_id = str(loaded.get("id") or "")
+                        if re_identifier(refreshed_id):
+                            extension_id = refreshed_id
+                        refreshed_extension = True
+                        popup.goto(f"chrome-extension://{extension_id}/popup.html")
+                        popup.wait_for_load_state("domcontentloaded")
+                        deadline = time.monotonic() + 25
+                        continue
+                    if owner is not None and not refreshed_extension and instance != owner["extension_instance"]:
                         raise RuntimeError("专用 Chrome 的扩展实例不属于登记的启动代际")
                     self.pid, self.launch_id = pid, launch_id
+                    # 窗口命令必须绑定这个专用 Chrome 的具体页面 target。
+                    # 未指定 target 的 browser session 在本机 Chrome 的扩展
+                    # 冷启动后会报 "No web contents in the target"，即使实际
+                    # 弹窗和浏览器窗口都存在。还在弹窗存活时完成窗口操作，
+                    # 不借 Target 枚举选择用户或其他任务的页面。
+                    page_cdp = context.new_cdp_session(popup)
+                    try:
+                        window = page_cdp.send("Browser.getWindowForTarget")
+                        if window["bounds"].get("windowState") != "maximized":
+                            page_cdp.send("Browser.setWindowBounds", {
+                                "windowId": window["windowId"],
+                                "bounds": {"windowState": "maximized"},
+                            })
+                    except Exception:
+                        logger.warning(
+                            "专用 Chrome 的页面 target 窗口查询失败 pid=%s",
+                            pid, exc_info=True,
+                        )
+                        raise
+                    finally:
+                        page_cdp.detach()
+                    # 只有页面 target 已核验，才发布可复用的启动代际。
                     write_browser_owner(
                         pid, facts=query.facts, launch_id=launch_id,
                         extension_id=extension_id, extension_instance=instance,

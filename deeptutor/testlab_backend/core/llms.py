@@ -8,6 +8,7 @@
 
 # type: ignore  MC80OmFIVnBZMlhsa0pYb2phTTZTV1JOTVE9PToyNmU5NWY1NA==
 
+import asyncio
 import logging
 from functools import lru_cache
 
@@ -130,12 +131,20 @@ text_model = get_text_model()
 image_model = get_image_model()
 
 
-def build_text_model(*, api_base: str, api_key: str, model_name: str, temperature: float = 0.3):
-    """按给定参数构建文本模型（不缓存）。
+def build_text_model(
+    *,
+    api_base: str,
+    api_key: str,
+    model_name: str,
+    temperature: float = 0.3,
+    request_timeout: float = 120,
+    max_retries: int = 6,
+):
+    """按给定参数构建独立文本模型，不修改共享实例。
 
-    供 RunModelOverrideMiddleware 在单次 run 内把模型切换为外部宿主
-    （当前是 DeepTutor 基座）在前端配置的模型。与 get_text_model() 的
-    ChatOpenAI 构造路径保持一致（ModelProfile/max_input_tokens）。
+    通用 agent 沿用 120 秒/6 次重试；同步文档预览应显式传入自己的预算。
+    request_timeout 与 max_retries 不传进模型业务 payload；当前 ChatOpenAI 支持
+    调用级 timeout，但是重试次数由构造时的 SDK 客户端负责。
     """
     from langchain_openai import ChatOpenAI
 
@@ -145,8 +154,49 @@ def build_text_model(*, api_base: str, api_key: str, model_name: str, temperatur
         api_key=api_key,
         model=model_name,
         temperature=temperature,
-        # 与 get_text_model() 对齐:给网关 transient 5xx 留指数退避窗口
-        max_retries=6,
-        request_timeout=120,
+        max_retries=max_retries,
+        request_timeout=request_timeout,
         profile=ModelProfile(max_input_tokens=128000),
+    )
+
+
+def is_model_timeout(exc: BaseException) -> bool:
+    """识别同步文档链路中的请求超时，不把异常正文透传给用户。"""
+    module = type(exc).__module__
+    short_name = type(exc).__name__
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    if module.startswith("httpx") and short_name == "TimeoutException":
+        return True
+    return module.startswith("openai") and short_name in {
+        "APITimeoutError", "APIConnectionTimeoutError",
+    }
+
+
+def build_document_text_model():
+    """创建文档转 OpenAPI 专用模型，不继承通用长程 agent 的重试预算。"""
+    return build_text_model(
+        api_base=settings.llm_api_base,
+        api_key=settings.llm_api_key,
+        model_name=settings.llm_model,
+        request_timeout=300,
+        max_retries=1,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_document_image_model():
+    """独立缓存 PDF 视觉识别模型，避免改动通用图片模型客户端。"""
+    from langchain_openai import ChatOpenAI
+
+    if not settings.image_parser_api_base:
+        raise ValueError("PDF 视觉识别尚未配置 OpenAI 兼容模型接口")
+
+    sanitize_invalid_proxy_env()
+    return ChatOpenAI(
+        base_url=settings.image_parser_api_base,
+        api_key=settings.image_parser_api_key,
+        model=settings.image_parser_model,
+        request_timeout=180,
+        max_retries=1,
     )

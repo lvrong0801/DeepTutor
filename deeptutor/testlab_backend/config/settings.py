@@ -252,6 +252,19 @@ class Settings(QualityEvalSettingsMixin, BaseSettings):
     # 接口测试 (API Agent) 工作目录与 Skills 根目录
     api_workspace_root: str = "backend/workspace/apitest"
     api_skills_root: str = ".claude/skills"
+    # 契约工具固定版本；命令可用 JSON 数组覆盖，不能给指定路径加远端拉取。
+    oasdiff_command: str = '["docker", "run", "--rm", "-i", "tufin/oasdiff:1.41.0"]'
+    oasdiff_timeout_seconds: int = 60
+    # Pinned upstream plus sqlite-libs required by --rate-limit; build via
+    # scripts/schemathesis-runtime.Dockerfile on each authorized tool host.
+    schemathesis_command: str = '["docker", "run", "--rm", "-i", "testlab/schemathesis:4.18.2-20261201"]'
+    schemathesis_timeout_seconds: int = 300
+    contract_exploration_max_examples: int = 20
+    contract_exploration_max_rate_per_minute: int = 30
+    contract_exploration_allowed_environments: str = "offline,mock,test"
+    # Host names are an explicit allowlist; no DNS for arbitrary private hosts,
+    # and no inference that a private IP is necessarily a permitted test system.
+    contract_exploration_allowed_hosts: str = "localhost,127.0.0.1"
 
     # Web 测试 (web_mcp Agent) 工作目录与 Skills 根目录
     web_mcp_workspace_root: str = "backend/workspace/web_mcp"

@@ -90,6 +90,36 @@ async def test_repeated_full_save_replaces_stale_count(module_name):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("module_name", [
+    "deeptutor.testlab_backend.agents.web_mcp.tools.test_artifacts_tools",
+    "deeptutor.testlab_backend.agents.tools.web.artifacts_tools",
+])
+@pytest.mark.parametrize(("test_cases", "code"), [
+    ('[{"name": "double serialized"}]', "invalid_test_cases_payload"),
+    ('{"test_cases": [{"name": "one"}]}', "invalid_test_cases_payload"),
+    ('[{"name": "truncated"}', "invalid_test_cases_payload"),
+    ([{"name": "valid"}, "not an object"], "invalid_test_case_item"),
+    ([{"name": object()}], "unserializable_test_case"),
+])
+async def test_case_full_save_rejects_malformed_payload_before_persistence(
+    module_name, test_cases, code,
+):
+    import importlib
+
+    artifacts = importlib.import_module(module_name)
+    with (
+        patch.object(artifacts, "async_session_factory") as database,
+        patch.object(artifacts.MinIOClient, "upload_bytes") as upload,
+    ):
+        result = await artifacts.save_web_test_cases.coroutine(
+            str(uuid4()), test_cases, "PR-test",
+        )
+    assert result["success"] is False and result["code"] == code
+    database.assert_not_called()
+    upload.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_scene_list_reads_verified_counts_not_cached_database_values():
     scene = _scene()
     service = WebFunctionService.__new__(WebFunctionService)
@@ -253,6 +283,8 @@ async def test_web_folder_badge_uses_actual_scenes_not_stale_parent_counts():
     }))
     service.session = Mock(execute=AsyncMock(side_effect=[
         Mock(scalars=Mock(return_value=Mock(all=Mock(return_value=parents)))),
+        # 当前服务先读取直属子目录，再精确读取归属这些目录的子功能数。
+        Mock(scalars=Mock(return_value=Mock(all=Mock(return_value=[])))),
         Mock(scalar_one=Mock(return_value=4)),
     ]))
 
@@ -260,10 +292,10 @@ async def test_web_folder_badge_uses_actual_scenes_not_stale_parent_counts():
 
     assert sum(parent.total_sub_functions for parent in parents) == 39
     assert result.total_sub_functions == 4
-    count_query = service.session.execute.await_args_list[1].args[0]
+    count_query = service.session.execute.await_args_list[2].args[0]
     expected_filter = (
         (WebSubFunction.project_id == folder.project_id)
-        & (WebSubFunction.folder_id == folder.id)
+        & WebSubFunction.folder_id.in_([folder.id])
     )
     assert count_query.whereclause.compare(expected_filter)
 

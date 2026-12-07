@@ -69,6 +69,9 @@ from pathlib import Path
 from contextlib import contextmanager
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# DSH 24.9.0 is a separate runtime baseline from the host's Node. Do not let a
+# WorkBuddy/IDE PATH override silently select its different Node major version.
+DSH_NODE_BIN_LOCAL = Path("D:/Node.js/node.exe")
 PROJECT_TEMP = REPO_ROOT / "data" / "tmp"
 PROJECT_TEMP.mkdir(parents=True, exist_ok=True)
 # Set a writable temp root before importing service modules. Windows launcher
@@ -118,6 +121,7 @@ def _run_web_build(
     api_base: str,
     auth_enabled: bool,
     dist_dir: str,
+    foreground: bool = False,
 ) -> None:
     """Load full application dependencies only in the project interpreter."""
     command = source_python_command(
@@ -128,6 +132,10 @@ def _run_web_build(
     ]
     env = dict(os.environ, PYTHONUTF8="1")
     configure_source_runtime(env, REPO_ROOT)
+    if foreground:
+        # A hosted foreground build keeps compiler diagnostics on the same
+        # redirected output. This governs creation flags, never detachment.
+        env["DEEPTUTOR_FOREGROUND_LAUNCH"] = "1"
     result = subprocess.run(command, cwd=REPO_ROOT, env=env, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"生产前端构建失败，退出码 {result.returncode}")
@@ -234,7 +242,7 @@ def _web_command(web_mode: str) -> list[str]:
     return [node, "./scripts/dev.mjs", "-p", "3782"]
 
 
-def _build_web_runtime() -> tuple[Path, str]:
+def _build_web_runtime(*, foreground: bool = False) -> tuple[Path, str]:
     """Prepare dependencies and a completed build without touching the live web."""
     source = REPO_ROOT / "web"
     dist_dir = os.environ.get("DEEPTUTOR_NEXT_DIST_DIR", DEFAULT_PRODUCTION_DIST_DIR)
@@ -247,12 +255,13 @@ def _build_web_runtime() -> tuple[Path, str]:
     api_base, auth_enabled = source_frontend_settings(REPO_ROOT)
     _run_web_build(
         source, npm, api_base=api_base, auth_enabled=auth_enabled, dist_dir=dist_dir,
+        foreground=foreground,
     )
     return source, dist_dir
 
 
-def _prepare_web_runtime() -> None:
-    source, dist_dir = _build_web_runtime()
+def _prepare_web_runtime(*, foreground: bool = False) -> None:
+    source, dist_dir = _build_web_runtime(foreground=foreground)
     prepare_standalone_runtime(source, dist_dir=dist_dir)
 
 
@@ -933,6 +942,8 @@ def child_env() -> dict[str, str]:
     proj_tmp.mkdir(parents=True, exist_ok=True)
     env["TEMP"] = str(proj_tmp)
     env["TMP"] = str(proj_tmp)
+    if IS_WINDOWS and "TESTLAB_DSH_NODE_BIN" not in env and DSH_NODE_BIN_LOCAL.is_file():
+        env["TESTLAB_DSH_NODE_BIN"] = str(DSH_NODE_BIN_LOCAL)
     configure_source_runtime(env, REPO_ROOT)
     return env
 
@@ -1572,6 +1583,16 @@ def ensure_mcps() -> bool:
 # --------------------------------------------------------------------------- #
 # 子命令
 # --------------------------------------------------------------------------- #
+def requested_service_names(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Flatten repeated --only options without ever widening an empty selector."""
+    if value is None:
+        return []
+    values = [value] if isinstance(value, str) else value
+    if any(not isinstance(item, str) for item in values):
+        raise SystemExit("--only 只能是端口或注册服务 key")
+    return [item.strip() for item in values for item in item.split(",") if item.strip()]
+
+
 def selected_services(
     args: argparse.Namespace, *, include_dependencies: bool = True
 ) -> tuple[list[Service], set[str]]:
@@ -1595,9 +1616,12 @@ def selected_services(
     # Stop/status need no executable. Start/restart must carry the complete
     # command; a metadata-only Service would make foreground Popen fail with
     # WinError 87 before Chrome is even created.
+    requested = requested_service_names(args.only)
+    if args.only is not None and not requested:
+        raise SystemExit("--only 不能为空；省略该参数才会选择完整项目")
     executable = find_test_chrome() if (
         getattr(args, "action", "stop") in {"start", "restart"}
-        and (not args.only or "shared_chrome" in args.only.split(","))
+        and (not requested or "9222" in requested or "shared_chrome" in requested)
     ) else None
     chrome_service = shared_chrome_service(executable) if executable else Service(
         key="shared_chrome", name=f"test Chrome :{chrome_cdp_port()}",
@@ -1606,18 +1630,21 @@ def selected_services(
     action = getattr(args, "action", None)
     if action in {"start", "restart", "stop"} or shared_chrome_enabled():
         all_services.append(chrome_service)
-    if args.only:
-        wanted = {item.strip() for item in args.only.split(",") if item.strip()}
+    if requested:
+        wanted = set(requested)
+        unknown = wanted - {
+            alias for service in all_services for alias in (service.key, str(service.port))
+        }
+        if unknown:
+            raise SystemExit(f"未知服务: {', '.join(sorted(unknown))};未操作任何服务")
         services = [
             service for service in all_services
             if service.key in wanted or str(service.port) in wanted
         ]
-        if not services:
-            raise SystemExit(f"未知服务: {args.only}")
     else:
         services = all_services
     if action in {"start", "restart"} and not shared_chrome_enabled() and not (
-        args.only and any(service.key == "shared_chrome" for service in services)
+        requested and any(service.key == "shared_chrome" for service in services)
     ):
         # Default boot never opens Chrome. An explicit --only shared_chrome is
         # instead an intentional operator command, separate from normal Web use.
@@ -1675,6 +1702,19 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
         print(f"▶ 前台托管 {service.name}；不启动重复进程，不代表 Windows 服务已注册", flush=True)
         return start_queue_worker(service)
     full_stack = not args.only
+    external_management = (
+        bool(args.foreground) and os.environ.get("TESTLAB_EXTERNAL_MANAGEMENT") == "1"
+    )
+    if external_management and args.action == "start":
+        # Never silently transfer an already healthy service from a tool host
+        # to a desktop supervisor. Its original owner may later reap that tree.
+        already_managed = [service.name for service in services if health_ok(service)]
+        if already_managed:
+            print(
+                "❌ 独立宿主不能直接接管仍在运行的服务: " + ", ".join(already_managed)
+                + "。请先由原宿主明确停止，再运行 scripts/hosted_testlab.py start。", flush=True,
+            )
+            return 1
     launched: list[tuple[Service, int]] = []
     if args.action in {"start", "restart"} and shared_chrome_enabled() and (
         not args.only or any(service.key == "shared_chrome" for service in services)
@@ -1772,7 +1812,7 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
 
         if service.key == "web_3782" and args.web_mode == "start":
             try:
-                _prepare_web_runtime()
+                _prepare_web_runtime(foreground=args.foreground)
             except (OSError, ValueError, RuntimeError, SystemExit) as exc:
                 print(f"  ❌ 前端生产构建/发布失败: {exc}")
                 failures.append(service.name)
@@ -1781,7 +1821,10 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
                 continue
 
         try:
-            pid = spawn(service, foreground=True) if args.foreground else spawn(service)
+            pid = spawn(
+                service, foreground=True,
+                launch_id="external-management" if external_management else None,
+            ) if args.foreground else spawn(service)
         except (OSError, RuntimeError) as exc:
             print(f"  ❌ 无法拉起或登记进程: {exc};查看日志: {service.log_file}", flush=True)
             failures.append(service.name)
@@ -1832,9 +1875,34 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
         print("⚠️ 这是部分启动,不代表完整项目就绪(--only/--no-mcp)", flush=True)
 
     if args.foreground and launched:
-        return follow(services, launched)
+        # A scoped supervisor contains only this invocation's children. Never
+        # mix adopted old PIDs into its ownership set: their expected exit
+        # during stop/restart must not reap or end the replacement host.
+        owned = _active_launch_records(launched)
+        if not owned:
+            print("独立局部宿主未获得需要跟随的新进程，已完成交接", flush=True)
+            return 0
+        return follow([service for service, _pid in owned], owned)
 
     return 0
+
+
+def _active_launch_records(launched: list[tuple[Service, int]]) -> list[tuple[Service, int]]:
+    """Keep identities proven to belong to the new child after startup hooks."""
+    active: list[tuple[Service, int]] = []
+    for service, pid in launched:
+        if not pid_alive(pid):
+            print(f"❌ {service.name} 启动记录 PID {pid} 已消失，拒绝跟随未知替代进程", flush=True)
+            continue
+        candidate = pid_matches_service(service, pid)
+        if candidate is False:
+            print(f"❌ {service.name} PID {pid} 身份已变化，交给独立宿主继续跟随", flush=True)
+            continue
+        if candidate is None:
+            print(f"❌ {service.name} PID {pid} 暂不可核验，拒绝猜测其生命周期", flush=True)
+            continue
+        active.append((service, pid))
+    return active
 
 
 # The abandoned Shell supervisor was removed; use a service manager for the
@@ -1845,7 +1913,11 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
 def follow(
     services: list[Service], launched: list[tuple[Service, int]] | None = None,
 ) -> int:
-    """Manual foreground stops its children; deployment managers own the services."""
+    """Manual foreground stops its children; deployment managers own the services.
+
+    A child process ending its own lifecycle must not kill healthy siblings from
+    this follow session. Only an explicit interrupt requests managed shutdown.
+    """
     import threading
 
     owned = list(launched or [])
@@ -1877,6 +1949,42 @@ def follow(
             for service, pid in owned:
                 if pid_alive(pid):
                     continue
+                current_record = read_pid_record(service) or {}
+                if current_record.get("launch_id") != "external-management":
+                    # The PID file is shared by launcher instances. Only an
+                    # explicit external-ownership marker allows removing this
+                    # PID from interrupt cleanup; another independently
+                    # managed launcher is not evidence of external ownership.
+                    print(f"❌ {service.name} 的本轮进程 PID {pid} 已退出，结束前台跟随", flush=True)
+                    stop_reason = "child_exit"
+                    break
+                # A scoped restart can legitimately replace one service while
+                # retaining this manager. Only accept the new PID through the
+                # launcher-owned identity record AND a current health response;
+                # a listening port alone must never transfer ownership.
+                replacement = None
+                if service.key != "shared_chrome" and health_ok(service):
+                    try:
+                        candidate = read_pid(service)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        print(f"❌ {service.name} 的替代进程身份不可核验: {exc}", flush=True)
+                    else:
+                        if candidate is not None and pid_matches_service(service, candidate) is True:
+                            replacement = candidate
+                        else:
+                            print(f"❌ {service.name} 健康但替代 PID 未通过身份核验", flush=True)
+                if replacement is not None:
+                    owned.remove((service, pid))
+                    if service.key != "web_3782":
+                        # Frontend restarts have their own scoped supervisor.
+                        # Other service types are not known to use one, so an
+                        # adopted replacement is observational, never killed.
+                        owned.append((service, replacement))
+                    print(
+                        f"↻ {service.name} 已由独立启动器替换 {pid} → {replacement}；"
+                        "健康与身份核验通过，保持其余服务跟随（不接管健康进程的所有权）", flush=True,
+                    )
+                    continue
                 print(f"❌ {service.name} 的本轮进程 PID {pid} 已退出，结束前台跟随", flush=True)
                 stop_reason = "child_exit"
                 break
@@ -1892,6 +2000,9 @@ def follow(
             if not pid_alive(pid):
                 print(f"· {service.name} 本轮进程 PID {pid} 已退出，无需重复终止", flush=True)
                 clear_pid(service, expected_pid=pid)
+            elif stop_reason != "interrupt":
+                print(f"· {service.name} PID {pid} 仍存活；单次进程退出不连带终止", flush=True)
+                continue
             elif pid_matches_service(service, pid) is not True:
                 print(f"❌ {service.name} PID {pid} 不再属于本轮启动记录，拒绝停止", flush=True)
                 stop_rc = 1
@@ -1904,7 +2015,7 @@ def follow(
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    wanted = {item.strip() for item in (args.only or "").split(",") if item.strip()}
+    wanted = set(requested_service_names(args.only))
     if "shared_chrome" not in wanted and "9222" not in wanted:
         return cmd_stop_unlocked(args)
     chrome_ownership_lock()
@@ -2037,6 +2148,12 @@ def verify_legacy_process(service: Service) -> int | None:
         listener = listening_pid(service.port)
         if listener is None:
             return None
+        query = shared_browser_process_query(listener)
+        if query.error or query.facts is None:
+            raise RuntimeError(
+                f"{service.name} 监听 PID {listener} 的实时身份查询未完成，"
+                "不能将健康端口误报为已重启的新代码"
+            )
         record = {"pid": listener, "cmd": list(service.command)}
     if not IS_WINDOWS or service.key not in {
         "backend_8200", "web_3782", "langgraph_2026", "langgraph_worker_1", "langgraph_worker_2",
@@ -2105,7 +2222,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
         print(f"❌ 旧代进程无法安全交接，未停止现有服务: {exc}", flush=True)
         return 1
     stop_rc = cmd_stop(argparse.Namespace(
-        action="stop", only=args.only, web_mode=args.web_mode, mcp=False,
+        action="stop", only=sorted(explicit_keys), web_mode=args.web_mode, mcp=False,
     ))
     if stop_rc != 0:
         print("❌ 未能完整停止旧进程,拒绝启动重复服务;请先核对 PID 和端口", flush=True)
@@ -2198,7 +2315,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("action", nargs="?", default="start", choices=["start", "stop", "status", "restart", "dsh", "browser-login"])
     parser.add_argument("task", nargs="*", help='dsh 子命令的任务文本(仅 action=dsh 时有效),如: dsh "打开百度 截图"')
-    parser.add_argument("--only", default=None, help="只操作指定服务: 8200,2026,3782 或 key,逗号分隔")
+    parser.add_argument(
+        "--only", action="append", default=None,
+        help="只操作指定服务: 8200,2026,2027,2028,3782 或 key；可用逗号分隔或重复 --only",
+    )
     parser.add_argument("--browser", default=None, help="browser-login 的 BrowserSkill 扩展实例 ID（在专用 profile 的扩展中复制）")
     parser.add_argument("--foreground", action="store_true", help="start 后前台跟随日志,Ctrl+C 只停止本轮启动的进程")
     # Service hosts must be supplied by the deployment supervisor, not an

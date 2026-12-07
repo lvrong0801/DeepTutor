@@ -654,15 +654,20 @@ async def test_web_recovery_without_junit_or_unknown_identity_fails_closed(recov
 
 @pytest.mark.asyncio
 async def test_lifecycle_startup_calls_web_recovery(monkeypatch):
-    from deeptutor.testlab_backend import integration
+    from deeptutor.testlab_backend import integration, main
     from deeptutor.testlab_backend.config import database
-    from deeptutor.testlab_backend import main
     from deeptutor.testlab_backend.services import mcp_launcher, task_scheduler, testcase_pipeline
 
     monkeypatch.setattr(main.settings, "debug", False)
     monkeypatch.setattr(main, "ensure_default_user", AsyncMock())
     monkeypatch.setattr(main, "ensure_default_project_folder", AsyncMock())
     monkeypatch.setattr(testcase_pipeline, "recover_running_tasks", AsyncMock())
+    monkeypatch.setattr(
+        "deeptutor.testlab_backend.services.case_gen_state.heal_stale_task_states", AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "deeptutor.testlab_backend.services.case_gen_state.stop_task_owner", AsyncMock(),
+    )
     monkeypatch.setattr(mcp_launcher, "ensure_builtin_launch_specs", AsyncMock())
     monkeypatch.setattr(task_scheduler, "start", Mock())
     monkeypatch.setattr(task_scheduler, "load_all", AsyncMock())
@@ -1007,9 +1012,14 @@ asyncio.run(main())
         "WSF1043_SAVE_PROBE_TMP": str(tmp_path),
         "WSF1043_SAVE_PROBE_SUB_ID": SUB_ID,
     }
+    project_root = Path(__file__).parents[2]
+    from deeptutor.runtime.source_python import (
+        configure_source_runtime, source_python_command,
+    )
+    configure_source_runtime(environ, project_root)
     children = [
         subprocess.Popen(
-            [sys.executable, "-B", str(probe)], cwd=str(Path(__file__).parents[2]),
+            source_python_command(project_root, [str(probe)]), cwd=str(project_root),
             env=environ | {"WSF1043_SAVE_PROBE_LABEL": label},
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         ) for label in ("first", "second")
@@ -1179,11 +1189,17 @@ async def test_real_pytest_process_timeout_retains_output_and_reclaims_descendan
         "print('pytest-progress', flush=True)\n"
         "time.sleep(30)\n"
     )
+    probe = tmp_path / "pytest_timeout_probe.py"
+    probe.write_text(subprocess_code, encoding="utf-8")
+    from deeptutor.runtime.source_python import configure_source_runtime, source_python_command
+    project_root = Path(__file__).parents[2]
+    environ = {
+        **os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path), "TMPDIR": str(tmp_path)
+    }
+    configure_source_runtime(environ, project_root)
     result = runner._run_pytest_process(
-        [sys.executable, "-u", "-c", subprocess_code],
-        cwd=tmp_path, env={
-            **os.environ, "TEMP": str(tmp_path), "TMP": str(tmp_path), "TMPDIR": str(tmp_path)
-        },
+        source_python_command(project_root, [str(probe)]),
+        cwd=tmp_path, env=environ,
         temp_dir=tmp_path, timeout=2, cancel=threading.Event(),
     )
     assert result == (None, True), (tmp_path / "pytest-output.log").read_text(encoding="utf-8")
@@ -1235,15 +1251,22 @@ def test_real_cancel_thread_reclaims_owned_descendants(tmp_path):
         f"pathlib.Path({str(pid_path.with_name('owned-pids-identity.json'))!r}).write_text(json.dumps(identities))\n"
         "time.sleep(30)\n"
     )
+    probe = tmp_path / "owned_descendant_probe.py"
+    probe.write_text(script, encoding="utf-8")
     cancel = threading.Event()
     done = threading.Event()
     finished = []
+    from deeptutor.runtime.source_python import configure_source_runtime
+    project_root = Path(__file__).parents[2]
+    environ = os.environ.copy()
+    configure_source_runtime(environ, project_root)
 
     def execute():
         try:
+            from deeptutor.runtime.source_python import source_python_command
             runner._run_pytest_process(
-                [sys.executable, "-u", "-c", script],
-                cwd=tmp_path, env=os.environ.copy(), temp_dir=tmp_path,
+                source_python_command(project_root, [str(probe)]),
+                cwd=tmp_path, env=environ, temp_dir=tmp_path,
                 timeout=30, cancel=cancel,
             )
         except BaseException as exc:

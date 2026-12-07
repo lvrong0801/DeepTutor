@@ -24,9 +24,16 @@ const isolatedTsconfigPath = path.join(
 
 let result;
 try {
+  const isolatedConfig = JSON.parse(removeNextTypeIncludes(original));
+  // Existing Node tests intentionally import TypeScript sources by extension.
+  // `extends` does not inherit allowImportingTsExtensions from child configs.
+  isolatedConfig.compilerOptions = {
+    ...isolatedConfig.compilerOptions,
+    allowImportingTsExtensions: true,
+  };
   writeFileSync(
     isolatedTsconfigPath,
-    removeNextTypeIncludes(original),
+    JSON.stringify(isolatedConfig, null, 2),
     "utf8",
   );
   result = spawnSync(

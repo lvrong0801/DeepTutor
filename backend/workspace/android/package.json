@@ -1,0 +1,17 @@
+{
+  "name": "android-midscene-tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:android": "vitest run tests --reporter default"
+  },
+  "dependencies": {
+    "@midscene/android": "latest",
+    "@midscene/core": "latest",
+    "tsx": "latest",
+    "typescript": "latest",
+    "vitest": "latest"
+  }
+}

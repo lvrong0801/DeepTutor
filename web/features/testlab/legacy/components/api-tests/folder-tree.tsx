@@ -889,7 +889,7 @@ export const APIFolderTree = React.forwardRef<APIFolderTreeRef, APIFolderTreePro
 
             {/* 5. 统计数字 - 显示端点数 */}
             <div className="text-xs text-muted-foreground text-right whitespace-nowrap">
-              {node.api_endpoints?.length || 0}({calculateTotalEndpoints(node)})
+              {node.direct_api_endpoints_count ?? node.api_endpoints?.length ?? 0}({node.api_endpoints_count ?? calculateTotalEndpoints(node)})
             </div>
           </div>
         </div>

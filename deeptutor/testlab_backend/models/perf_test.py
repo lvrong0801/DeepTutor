@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, TimestampMixin, UUIDMixin
+from .infra_target import InfraTarget  # noqa: F401  # Register the worker FK reliably.
 
 PERF_CATEGORIES = ("llm", "agent", "business")
 

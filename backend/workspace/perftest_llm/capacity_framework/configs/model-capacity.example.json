@@ -1,0 +1,58 @@
+{
+  "scenario_id": "KIMI_PRO_AGENT_CAPACITY_EXAMPLE",
+  "run_id": "example-c128-c544-offline-v6",
+  "model_key": "KIMI_PRO_EXAMPLE",
+  "model_id": "Kimi-K3.1-Pro",
+  "form": "agent",
+  "slo": {
+    "profile_id": "agent_five_turn_synthetic_context",
+    "unit": "concurrent_sessions",
+    "request_ttft_p99_ms": 1500.0,
+    "request_tpot_p99_ms": 30.0,
+    "request_slo_basis": "request_ttft_and_tpot_limits",
+    "task_e2e_p95_ms": 60000.0,
+    "complete_task_success_pct": 95.0,
+    "technical_error_pct": 1.0,
+    "tool_execution": "simulated_context_only",
+    "status": "recommended_test_target_not_signed_business_sla"
+  },
+  "workload": {
+    "turns": 5,
+    "system_scale": 6000,
+    "new_tokens_per_turn": 1024,
+    "output_tokens": 1024,
+    "tool_output_tokens": 1024,
+    "think_time_s": [0.0, 0.0],
+    "tool_execution": "simulated_context_only"
+  },
+  "scan": {
+    "start_concurrency": 128,
+    "step": 32,
+    "end_concurrency": 544,
+    "discard_s": 1,
+    "measure_s": 1,
+    "cooldown_s": 0,
+    "terminal_grace_s": 1
+  },
+  "concurrency_guard": {
+    "total_limit": 1024,
+    "per_key_limit": 544,
+    "key_count": 1
+  },
+  "execution": {
+    "slo_stop_policy": "observe_and_continue",
+    "transport_failure_policy": "hold_for_reverify",
+    "fallback_enabled": false,
+    "max_reverify_per_tier": 1,
+    "request_timeout_s": 1800.0,
+    "connect_timeout_s": 30.0,
+    "operator_confirmation": "I_UNDERSTAND_THIS_CAN_ISSUE_MODEL_REQUESTS"
+  },
+  "runtime": {
+    "mode": "simulated"
+  },
+  "target": {
+    "base_url": "http://simulation.invalid/v1",
+    "credential_env": "MODEL_GATEWAY_API_KEY"
+  }
+}

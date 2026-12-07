@@ -15,6 +15,7 @@
 
 
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, status, UploadFile, File, Depends, Response
@@ -38,6 +39,25 @@ from deeptutor.testlab_backend.config.database import get_db
 test_case_attachments_router = APIRouter(
     prefix="/projects/{project_identifier}/test-cases/{test_case_identifier}/attachments"
 )
+
+
+def attachment_disposition(filename: str) -> str:
+    """Encode a bounded filename without control characters or raw Unicode headers."""
+    clean_name = "".join(char for char in str(filename) if ord(char) >= 32 and ord(char) != 127)
+    clean_name = clean_name.replace("\\", "_").replace("/", "_").strip() or "attachment"
+    clean_name = "_".join(clean_name.split()) or "attachment"
+    encoded_name = clean_name.encode("utf-8")
+    if len(encoded_name) > 240:
+        suffix = clean_name.rsplit(".", 1)[-1] if "." in clean_name else ""
+        suffix = f".{suffix}"[-16:]
+        prefix_length = 240 - len(suffix.encode("utf-8"))
+        clean_name = encoded_name[:prefix_length].decode("utf-8", errors="ignore") + suffix
+    safe_fallback = "".join(
+        char if char.isascii() and (char.isalnum() or char in "._-") else "_"
+        for char in clean_name.replace('"', "_")
+    ).strip(" .") or "attachment"
+    encoded = quote(clean_name, safe="")
+    return f'attachment; filename="{safe_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def get_attachment_service(session: AsyncSession = Depends(get_db)) -> AttachmentService:
@@ -227,7 +247,7 @@ async def download_attachment(
         io.BytesIO(content),
         media_type=content_type,
         headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Content-Disposition": attachment_disposition(filename),
             "Content-Length": str(len(content)),
         }
     )

@@ -188,6 +188,16 @@ class FolderService:
             links=FolderLinks(
                 sub_folders=f"{settings.api_prefix}/projects/{project_identifier}/folders/{folder.id}/sub-folders",
             ),
+            direct_api_endpoints_count=(
+                data["direct_api_endpoints_count"]
+                if data and folder.folder_type == FolderType.API_TEST
+                else None
+            ),
+            api_endpoints_count=(
+                data["api_endpoints_count"]
+                if data and folder.folder_type == FolderType.API_TEST
+                else None
+            ),
             api_endpoints=api_endpoints,
             web_functions=web_functions if web_functions else None,
             total_sub_functions=(

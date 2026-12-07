@@ -45,6 +45,102 @@ def _content_version(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def _html_report_bytes(raw: bytes) -> bytes | None:
+    """Accept only a complete HTML document, not XML/JSON or a loose fragment."""
+    if not raw or len(raw) > 128 * 1024 * 1024 or b"\x00" in raw:
+        return None
+    try:
+        document = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    from html.parser import HTMLParser
+
+    class DocumentParser(HTMLParser):
+        void_tags = {"area", "base", "br", "col", "embed", "hr", "img", "input",
+                     "link", "meta", "param", "source", "track", "wbr"}
+        raw_text_tags = {"script", "style"}
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.stack = []
+            self.html_count = 0
+            self.html_closed = False
+            self.body_seen = False
+            self.body_depth = None
+            self.valid = True
+
+        def handle_decl(self, decl):
+            # An XML declaration is not a substitute for an HTML document.
+            if not self.stack and decl.casefold() != "doctype html":
+                self.valid = False
+
+        def handle_starttag(self, tag, attrs):
+            self._start(tag, self_closing=False)
+
+        def handle_startendtag(self, tag, attrs):
+            self._start(tag, self_closing=True)
+
+        def _start(self, tag, *, self_closing):
+            tag = tag.casefold()
+            if not self.valid or self.html_closed:
+                self.valid = False
+                return
+            if tag == "html":
+                if self.html_count or self.stack:
+                    self.valid = False
+                    return
+                self.html_count += 1
+            elif not self.stack:
+                self.valid = False
+                return
+            if tag == "body" and self.stack == ["html"] and self.body_depth is None:
+                self.body_seen = True
+                self.body_depth = len(self.stack)
+            if self.stack and self.stack[-1] in self.raw_text_tags:
+                self.valid = False
+                return
+            if not self_closing and tag not in self.void_tags:
+                self.stack.append(tag)
+                if tag in self.raw_text_tags:
+                    self.set_cdata_mode(tag)
+
+        def handle_endtag(self, tag):
+            if not self.valid:
+                return
+            tag = tag.casefold()
+            if tag in self.void_tags or not self.stack or self.stack[-1] != tag:
+                self.valid = False
+                return
+            self.stack.pop()
+            if tag in self.raw_text_tags:
+                self.clear_cdata_mode()
+            if tag == "body":
+                self.body_depth = None
+            if tag == "html":
+                self.html_closed = True
+
+    parser = DocumentParser()
+    try:
+        parser.feed(document)
+        parser.close()
+    except Exception:
+        return None
+    complete = (
+        parser.valid and parser.html_count == 1 and parser.html_closed
+        and not parser.stack
+    )
+    return raw if complete else None
+
+
+def _invalid_html_report() -> dict:
+    return {
+        "success": False,
+        "code": "invalid_html_report",
+        "error": "报告必须是包含 HTML 根元素的有效 UTF-8 HTML；JUnit XML、JSON 或仅命名为 .html 的文件均不能保存为 Allure 大报告。本次未上传、未修改报告指针或附件记录。",
+        "hint": "请保存正式执行生成的 allure-reports/{project}/{run}/index.html；原始逐用例结果请使用 /junit 专用下载接口，不要传给报告工具。",
+    }
+
+
 def _script_conflict(current_version: str) -> dict:
     return {
         "success": False,
@@ -325,6 +421,32 @@ async def save_web_test_plan(
         }
 
 
+def _validate_complete_test_cases(test_cases: object) -> dict | None:
+    """Reject malformed full replacements before touching shared persistence."""
+    if isinstance(test_cases, str) or not isinstance(test_cases, list):
+        return {
+            "success": False, "code": "invalid_test_cases_payload",
+            "error": "test_cases 必须是完整的用例对象数组，不能传字符串、JSON 文本、单个对象或截断内容；本次未修改任何用例、附件或数据库记录",
+            "hint": "请直接传 [{\"name\": \"用例名称\"}, ...]。需要从文件读取时先完整解析 JSON 再传数组，不要二次序列化。",
+        }
+    invalid_index = next(
+        (index for index, case in enumerate(test_cases) if not isinstance(case, dict)), None,
+    )
+    if invalid_index is not None:
+        return {
+            "success": False, "code": "invalid_test_case_item",
+            "error": f"test_cases[{invalid_index}] 不是用例对象；本次未修改任何内容。每项必须是字典，不能是字符串或数组",
+        }
+    try:
+        json.dumps(test_cases, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError, OverflowError) as error:
+        return {
+            "success": False, "code": "unserializable_test_case",
+            "error": f"用例含不支持 JSON 保存的内容（{type(error).__name__}）；本次未修改任何内容",
+        }
+    return None
+
+
 @tool
 async def save_web_test_cases(
     sub_function_id: str,
@@ -348,6 +470,9 @@ async def save_web_test_cases(
     Returns:
         dict: 包含 attachment_id 和 file_path 的字典
     """
+    invalid = _validate_complete_test_cases(test_cases)
+    if invalid is not None:
+        return invalid
     # 验证 sub_function_id 是否为有效的 UUID
     try:
         sub_function_uuid = UUID(sub_function_id)
@@ -773,13 +898,21 @@ async def save_web_test_report(
     Args:
         test_run_id: 测试运行 ID
         report_path: 报告文件路径（可选）
-        report_content: 报告内容（HTML/JSON），可选
+        report_content: 报告内容（UTF-8 HTML，不接受 JUnit XML 或 JSON），可选
         screenshots: 截图文件路径列表，可选
         project_identifier: 项目标识符
 
     Returns:
         dict: 包含 attachment_id 和 file_path 的字典
     """
+    # Reject input races before touching the persistent run. The caller must
+    # not pay an unnecessary DB lookup or write on an invalid report request.
+    if report_path and report_content:
+        return {"success": False, "code": "report_input_conflict",
+                "error": "report_path 与 report_content 只能提供一项，本次未上传或修改运行记录"}
+    if (report_path or report_content) and not project_identifier:
+        return {"success": False, "code": "report_project_mismatch",
+                "error": "保存报告必须显式提供运行所属的项目标识，本次未上传或修改运行记录"}
     # 验证 test_run_id 是否为有效的 UUID
     try:
         run_uuid = UUID(test_run_id)
@@ -806,34 +939,58 @@ async def save_web_test_report(
             if report_path:
                 try:
                     report_file = _resolve_workspace_path(report_path)
-                    if not report_file.exists():
+                    if not report_file.is_file():
                         return {"error": f"Report file not found: {report_path}"}
-                    report_content = report_file.read_text(encoding='utf-8')
+                    report_bytes = _html_report_bytes(report_file.read_bytes())
                 except Exception as e:
-                    return {"error": f"Failed to read report file: {str(e)}"}
+                    return {"success": False, "error": f"Failed to read report file: {str(e)}"}
+            else:
+                report_bytes = _html_report_bytes(report_content.encode('utf-8'))
+            if report_bytes is None:
+                return _invalid_html_report()
 
-            report_bytes = report_content.encode('utf-8')
-            report_object_name = f"web-tests/{project_identifier}/runs/{test_run_id}/report.html"
+            # 归档仅属于该运行的报告；数据库中的 report_path 始终是正式执行器
+            # 写入的本地 Allure 相对路径，不能改成 MinIO 对象名。
+            from deeptutor.testlab_backend.models.project import Project
+            project = await session.get(Project, test_run.project_id)
+            if project is None or (project_identifier and project.identifier != project_identifier):
+                return {"success": False, "code": "report_project_mismatch",
+                        "error": "报告项目与运行所属项目不符，本次未上传或修改运行记录"}
+            # Keep true Allure HTML distinct from legacy report.html objects,
+            # some of which contain XML even though their old MIME says HTML.
+            report_object_name = f"web-tests/{project.identifier}/runs/{test_run_id}/report-allure.html"
+            try:
+                await asyncio.to_thread(
+                    MinIOClient.upload_bytes,
+                    object_name=report_object_name,
+                    data=report_bytes,
+                    content_type="text/html; charset=utf-8",
+                )
+            except Exception as error:
+                await session.rollback()
+                return {"success": False, "code": "report_storage_failed",
+                        "error": f"HTML 报告归档失败：{error}；本次未修改运行报告指针"}
 
-            MinIOClient.upload_bytes(
-                object_name=report_object_name,
-                data=report_bytes,
-                content_type="text/html"
+            existing_stmt = select(Attachment).where(
+                Attachment.entity_type == AttachmentEntityType.WEB_TEST_REPORT,
+                Attachment.entity_id == run_uuid,
+                Attachment.object_name == report_object_name,
             )
-
-            # 创建报告附件记录
-            attachment = Attachment(
-                entity_type=AttachmentEntityType.WEB_TEST_REPORT,
-                entity_id=run_uuid,
-                project_id=test_run.project_id,
-                file_name=f"test-report-{test_run.identifier}.html",
-                file_size=len(report_bytes),
-                content_type="text/html",
-                object_name=report_object_name,
-                description=f"Web 测试运行 {test_run.identifier} 的报告",
-                created_by="web-agent"
-            )
-            session.add(attachment)
+            attachment = (await session.execute(existing_stmt)).scalar_one_or_none()
+            if attachment is None:
+                attachment = Attachment(
+                    entity_type=AttachmentEntityType.WEB_TEST_REPORT,
+                    entity_id=run_uuid,
+                    project_id=test_run.project_id,
+                    file_name=f"test-report-{test_run.identifier}.html",
+                    object_name=report_object_name,
+                    created_by="web-agent",
+                )
+                session.add(attachment)
+            attachment.file_size = len(report_bytes)
+            attachment.content_type = "text/html; charset=utf-8"
+            attachment.description = f"Web 测试运行 {test_run.identifier} 的 HTML 报告"
+            attachment.updated_at = datetime.now(timezone.utc)
             await session.flush()
             attachment_id = str(attachment.id)
 
@@ -859,9 +1016,7 @@ async def save_web_test_report(
                     # 记录错误但继续处理其他截图
                     print(f"Warning: Failed to save screenshot {screenshot_path}: {e}")
 
-        # 更新 test run 记录
-        if report_object_name:
-            test_run.report_path = report_object_name
+        # 本地 Allure 路径是报告接口的权威指针；附件归档不得覆盖。
         if screenshot_dir:
             test_run.screenshots_path = screenshot_dir
         test_run.updated_at = datetime.now(timezone.utc)

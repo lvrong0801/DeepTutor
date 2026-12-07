@@ -43,15 +43,27 @@ def chrome_double(monkeypatch, browser_files):
     )
     context = SimpleNamespace(
         browser=None, new_page=lambda: popup,
+        new_cdp_session=lambda page: Cdp(target_bound=page is popup),
         close=lambda: calls.append("context_close"),
     )
 
     class Cdp:
+        def __init__(self, *, target_bound=False):
+            self.target_bound = target_bound
+
         def send(self, method, params=None):
             if method == "SystemInfo.getProcessInfo":
                 return {"processInfo": [{"type": "browser", "id": 4242}]}
             if method == "Extensions.loadUnpacked":
+                calls.append(("reload_extension", params["path"]))
                 return {"id": "lodnnpjhekgflffdoecenoobdpodhpbi"}
+            if method == "Browser.getWindowForTarget":
+                assert self.target_bound, "Chrome 的窗口查询必须绑定具体任务页 target"
+                calls.append(("window_state", "normal"))
+                return {"windowId": 17, "bounds": {"windowState": "normal"}}
+            if method == "Browser.setWindowBounds":
+                calls.append(("window_state", params["bounds"]["windowState"]))
+                return {}
             raise AssertionError(method)
 
         def detach(self):
@@ -75,17 +87,18 @@ def chrome_double(monkeypatch, browser_files):
         "command_line": f"chrome --user-data-dir={profile} --remote-debugging-port=65535",
         "created_at": 1234.0,
     }
-    monkeypatch.setattr(shared_browser, "_process_query", lambda _pid: SimpleNamespace(error=None, facts=facts))
+    query = SimpleNamespace(error=None, facts=facts)
+    monkeypatch.setattr(shared_browser, "_process_query", lambda _pid: query)
     status = {"browsers": [{"instance_id": "browser-skill-test", "extension_version": "0.4.2",
                             "version_skew": False, "unresponsive": False}]}
     from deeptutor.testlab_backend.services import web_browser_suite
     monkeypatch.setattr(web_browser_suite, "run_bsk_sync", lambda arguments: status)
-    return root, profile, calls, driver
+    return root, profile, calls, driver, status, query
 
 
 @pytest.mark.asyncio
 async def test_run_creates_one_persistent_browser_and_closes_it(monkeypatch, chrome_double):
-    root, profile, calls, driver = chrome_double
+    root, profile, calls, driver, _status, _query = chrome_double
     async with shared_browser.run_browser_scope({"web_execution_mode": "headful"}):
         assert shared_browser.browserskill_instance() == "browser-skill-test"
         assert "context_close" not in calls
@@ -94,14 +107,128 @@ async def test_run_creates_one_persistent_browser_and_closes_it(monkeypatch, chr
     assert launch["headless"] is False
     assert "--load-extension" not in " ".join(launch["args"])
     assert "--enable-unsafe-extension-debugging" in launch["args"]
+    assert ("window_state", "maximized") in calls
+    assert calls.index(("window_state", "maximized")) < calls.index("popup_close")
     assert calls[-1] == "driver_stop"
     assert calls.count("context_close") == 1
     assert shared_browser.managed_browser_identity() is None
 
 
 @pytest.mark.asyncio
+async def test_existing_owner_refreshes_stale_extension_before_reuse(chrome_double, monkeypatch):
+    """旧 Chrome 里的旧扩展必须刷新到磁盘版本，不得永久复用失配世代。"""
+    root, profile, calls, driver, _status, _query = chrome_double
+    root.mkdir(parents=True, exist_ok=True)
+    old = {
+        "pid": 4242, "profile_dir": str(profile), "cdp_endpoint": shared_browser.cdp_endpoint(),
+        "executable_path": "chrome.exe", "created_at": 1234.0,
+        "launch_id": "existing-generation", "extension_id": "lodnnpjhekgflffdoecenoobdpodhpbi",
+        "extension_instance": "browser-skill-test",
+    }
+    (root / "browser-owner.json").write_text(json.dumps(old), encoding="utf-8")
+    extension, _manifest = shared_browser.extension_manifest()
+    (extension / "manifest.json").write_text(json.dumps({
+        "manifest_version": 3, "name": "BrowserSkill", "version": "0.5.0",
+    }), encoding="utf-8")
+    states = iter([
+        {"browsers": [{"instance_id": "browser-skill-test", "extension_version": "0.4.2",
+                       "version_skew": True, "unresponsive": False}]},
+        {"browsers": [{"instance_id": "browser-skill-test", "extension_version": "0.5.0",
+                       "version_skew": False, "unresponsive": False}]},
+    ])
+    from deeptutor.testlab_backend.services import web_browser_suite
+    monkeypatch.setattr(web_browser_suite, "run_bsk_sync", lambda arguments: next(states))
+    browser = driver.chromium.connect_over_cdp("endpoint", 1)
+    service = shared_browser.ChromeService(
+        driver, browser, persistent_context=browser.contexts[0], owned=False,
+        pid=4242, launch_id="existing-generation",
+    )
+    service.bind()
+    assert calls.count(("reload_extension", str(extension))) == 1
+    assert ("window_state", "maximized") in calls
+    owner = shared_browser.managed_browser_identity()
+    assert owner["launch_id"] == "existing-generation"
+    assert owner["extension_instance"] == "browser-skill-test"
+
+
+@pytest.mark.asyncio
+async def test_persistent_version_mismatch_still_fails_with_real_versions(chrome_double, monkeypatch):
+    root, profile, calls, driver, _status, _query = chrome_double
+    root.mkdir(parents=True, exist_ok=True)
+    old = {
+        "pid": 4242, "profile_dir": str(profile), "cdp_endpoint": shared_browser.cdp_endpoint(),
+        "executable_path": "chrome.exe", "created_at": 1234.0,
+        "launch_id": "existing-generation", "extension_id": "lodnnpjhekgflffdoecenoobdpodhpbi",
+        "extension_instance": "browser-skill-test",
+    }
+    (root / "browser-owner.json").write_text(json.dumps(old), encoding="utf-8")
+    extension, _manifest = shared_browser.extension_manifest()
+    (extension / "manifest.json").write_text(json.dumps({
+        "manifest_version": 3, "name": "BrowserSkill", "version": "0.5.0",
+    }), encoding="utf-8")
+    from deeptutor.testlab_backend.services import web_browser_suite
+    monkeypatch.setattr(web_browser_suite, "run_bsk_sync", lambda arguments: {
+        "browsers": [{"instance_id": "browser-skill-test", "extension_version": "0.4.2",
+                      "version_skew": True, "unresponsive": False}],
+    })
+    browser = driver.chromium.connect_over_cdp("endpoint", 1)
+    service = shared_browser.ChromeService(
+        driver, browser, persistent_context=browser.contexts[0], owned=False,
+    )
+    with pytest.raises(RuntimeError, match="磁盘=0.5.0.*页面=0.4.2"):
+        service.bind()
+    assert calls.count(("reload_extension", str(extension))) == 1
+
+
+@pytest.mark.asyncio
+async def test_cold_start_repairs_profile_stale_extension_once(chrome_double, monkeypatch):
+    """Fresh owner metadata must not undo the official extension-directory upgrade."""
+    _root, _profile, calls, driver, status, query = chrome_double
+    extension, _manifest = shared_browser.extension_manifest()
+    (extension / "manifest.json").write_text(json.dumps({
+        "manifest_version": 3, "name": "BrowserSkill", "version": "0.5.0",
+    }), encoding="utf-8")
+    status["browsers"][0].update(extension_version="0.4.2", version_skew=True)
+
+    def reload_on_first_old_page(arguments):
+        reloads = [call for call in calls if call[0] == "reload_extension"]
+        if len(reloads) >= 2:
+            # The same popup and daemon instance are retained across the reload;
+            # only the verified in-memory extension version changes.
+            status["browsers"][0].update(extension_version="0.5.0", version_skew=False)
+        return status
+
+    from deeptutor.testlab_backend.services import web_browser_suite
+    monkeypatch.setattr(web_browser_suite, "run_bsk_sync", reload_on_first_old_page)
+    async with shared_browser.run_browser_scope({"web_execution_mode": "headful"}):
+        assert shared_browser.browserskill_instance() == "browser-skill-test"
+    assert calls.count(("reload_extension", str(extension))) == 2
+    assert calls.count("context_close") == 1
+    assert calls[-1] == "driver_stop"
+
+
+@pytest.mark.asyncio
+async def test_cold_start_failed_reload_still_closes_browser_without_stale_registration(chrome_double, monkeypatch):
+    _root, _profile, calls, _driver, status, _query = chrome_double
+    extension, _manifest = shared_browser.extension_manifest()
+    (extension / "manifest.json").write_text(json.dumps({
+        "manifest_version": 3, "name": "BrowserSkill", "version": "0.5.0",
+    }), encoding="utf-8")
+    status["browsers"][0].update(extension_version="0.4.2", version_skew=True)
+    from deeptutor.testlab_backend.services import web_browser_suite
+    monkeypatch.setattr(web_browser_suite, "run_bsk_sync", lambda _args: status)
+    with pytest.raises(RuntimeError, match="磁盘=0.5.0.*页面=0.4.2"):
+        async with shared_browser.run_browser_scope({"web_execution_mode": "headful"}):
+            pass
+    assert calls.count(("reload_extension", str(extension))) == 2, "首次加载与唯一一次受控重载"
+    assert calls.count("context_close") == 1
+    assert calls[-1] == "driver_stop"
+    assert shared_browser.managed_browser_identity() is None
+
+
+@pytest.mark.asyncio
 async def test_definitively_exited_browser_is_relaunched_by_the_current_tool_call(chrome_double):
-    root, profile, calls, _driver = chrome_double
+    root, profile, calls, _driver, _status, _query = chrome_double
     root.mkdir(parents=True, exist_ok=True)
     old = {
         "pid": 14956, "profile_dir": str(profile), "cdp_endpoint": shared_browser.cdp_endpoint(),
@@ -246,4 +373,4 @@ def test_foreground_start_reaches_process_creation(monkeypatch):
     monkeypatch.setattr(stack, "follow", Mock(return_value=0))
     args = SimpleNamespace(action="start", only=None, web_mode="start", mcp=False, foreground=True)
     assert stack.cmd_start(args) == 0
-    stack.spawn.assert_called_once_with(backend, foreground=True)
+    stack.spawn.assert_called_once_with(backend, foreground=True, launch_id=None)

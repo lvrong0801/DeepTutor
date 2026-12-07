@@ -247,10 +247,16 @@ class DshConfig:
     cwd: Path = field(default_factory=lambda: REPO_ROOT)
     preload_script: Optional[Path] = None
     profile: str = "headless"
-    node_bin: str = field(default_factory=lambda: shutil.which("node") or "node")
+    node_bin: str = field(default_factory=lambda: (
+        os.environ.get("TESTLAB_DSH_NODE_BIN") or shutil.which("node") or "node"
+    ))
     extra_env: dict[str, str] = field(default_factory=dict)
     # 单次任务最长 wall-clock 秒数 (defensive; dsh/tool timeout 由 cordis 层自己管)
     wall_timeout_s: int = 2400
+    # 墙钟只兜住“没有活跃工具调用”的会话。合法长工具(如 run_webtest_suite
+    # 单次可达 2045s)在自身预算内执行时，墙钟顺延到 调用开始+工具预算+本宽限期，
+    # 让模型有机会消费结果并收尾；工具超时/静默/模型阶段看门狗原样生效。
+    wall_finalization_grace_s: float = 600.0
     # 对无法归类的主协议阶段保留较紧的静默阈值。模型、续轮、正常退出
     # 各用下面的独立上限；活动 MCP 工具始终服从本次 patch 的真实时限。
     silence_timeout_s: int = 180
@@ -295,6 +301,9 @@ class DshEvent:
     raw: dict[str, Any] = field(default_factory=dict)
     session_id: Optional[str] = None
     tool_name: Optional[str] = None
+    # Set only after this process correlates an opaque result ID with its call.
+    # It is provenance, not a model/tool field that can mint an authorization.
+    tool_name_correlated: bool = False
     text: Optional[str] = None
     usage: Optional[dict[str, Any]] = None
     error: Optional[str] = None
@@ -305,17 +314,23 @@ class DshEvent:
             ev = json.loads(line)
         except json.JSONDecodeError:
             return None
+        if not isinstance(ev, dict):
+            return None
         t = ev.get("type") or "unknown"
         # dsh 实际事件 (cordis):
         #   session / status / thinking / text / tool_call / tool_result / final / error
-        #   - tool_call: {"type":"tool_call","callId": "...", "input": {...}}; name 在 callId "name:seq"
+        #   - tool_call: {"type":"tool_call","callId": "...", "input": {...},
+        #                "tool": "..."}; older callId was "name:seq"
         #   - tool_result: {"type":"tool_result","callId":"...", "status":"completed|failed", "result": ...}
         #   - usage 出现在 final event 上
         #   - status phase=step_start / step_end / turn_start / turn_end
         tool_name = ev.get("name") or ev.get("tool")
         if not tool_name and t in ("tool_call", "tool_result"):
+            # Legacy callId is an opaque tool name plus ``:sequence``. Newer DSH
+            # IDs are opaque as well: do not turn an unmatched ID into a tool name.
+            # stream_chat() supplies the active call's name for result events.
             cid = ev.get("callId") or ""
-            tool_name = cid.split(":", 1)[0] if ":" in cid else cid or None
+            tool_name = cid.rsplit(":", 1)[0] if ":" in cid else None
         # usage 只在 final 上,step_end 在 status event 内且不带 usage
         usage = ev.get("usage")
         if usage is None and t == "final":
@@ -374,7 +389,9 @@ def _load_dsh_rows(patch_path: Path) -> list[dict]:
         rows = yaml.load(patch_path.read_text(encoding="utf-8"), Loader=PatchLoader)
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise RuntimeError(f"dsh 安全配置无法读取，拒绝启动: {patch_path}") from exc
-    return [row for row in rows or [] if isinstance(row, dict)]
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise RuntimeError("dsh 安全配置必须是只含对象的补丁数组，拒绝启动")
+    return rows
 
 def _mcp_tool_timeouts(patch_path: Path) -> dict[str, float]:
     """Public MCP tool -> configured request lifetime, from the actual run patch.
@@ -516,7 +533,8 @@ class DshWebAgentExecutor:
             return event
         return DshEvent(
             type=event.type, raw=redacted, session_id=event.session_id,
-            tool_name=event.tool_name, text=self.redact_browser_output(event.text),
+            tool_name=event.tool_name, tool_name_correlated=event.tool_name_correlated,
+            text=self.redact_browser_output(event.text),
             usage=self.redact_browser_output(event.usage),
             error=self.redact_browser_output(event.error),
         )
@@ -704,6 +722,7 @@ class DshWebAgentExecutor:
         start = time.monotonic()
         last_io_at = time.monotonic()  # stdout 最近一次有任何字节的时间
         wall_timeout = self.cfg.wall_timeout_s
+        wall_not_before = start + wall_timeout
         silence_timeout = self.cfg.silence_timeout_s
 
         # A wait timeout wakes only the event loop; the underlying blocking read
@@ -774,11 +793,38 @@ class DshWebAgentExecutor:
         last_step: object = None
         phase_started_at = start
         final_received_at: Optional[float] = None
+        terminal_reason: Optional[dict[str, Any]] = None
+        pending_turn: Optional[int] = None
+
+        def _exit_failure(returncode: int) -> str:
+            """Expose the protocol outcome, not a misleading SQL/MCP log tail."""
+            reason = terminal_reason or {}
+            kind = reason.get("kind") if isinstance(reason, dict) else None
+            if kind == "error" and isinstance(reason.get("error"), dict):
+                error = reason["error"]
+                detail = f"{error.get('code') or 'unknown'}: {error.get('message') or '未提供错误详情'}"
+            elif kind:
+                detail = str(reason.get("message") or reason.get("detail") or "未提供终态详情")
+            else:
+                detail = "未提供终态原因"
+            pending = f"，未结束轮次={pending_turn}" if pending_turn is not None else ""
+            explanation = (
+                "可能是自动续轮没有结束或宿主提前结束；请检查目标/续轮装配"
+                if pending_turn is not None else "请查看 final.reason 和历史执行证据"
+            )
+            return (
+                f"dsh exited {returncode}: 终态={kind or 'missing'}{pending}，"
+                f"原因={_redact_dsh_diagnostic(str(detail), sensitive_values)}；{explanation}"
+            )
+
+        # Keep names after a call completes so bounded drain can still label
+        # its real late result. _finish_call() gates emission via active_calls.
+        call_names: dict[str, str] = {}
 
         def _observe_progress(event: DshEvent, now: float) -> None:
             """Track the actual model/step protocol without inferring child work."""
             nonlocal last_phase, last_event_type, last_turn, last_step
-            nonlocal phase_started_at, final_received_at
+            nonlocal phase_started_at, final_received_at, terminal_reason, pending_turn
             last_event_type = event.type
             previous_phase = last_phase
             phase = event.raw.get("phase") if event.type == "status" else None
@@ -788,6 +834,8 @@ class DshWebAgentExecutor:
                 last_step = event.raw["step"]
             if phase == "turn_start":
                 last_phase = "turn-start"
+                pending_turn = event.raw.get("turn") if isinstance(event.raw.get("turn"), int) else None
+                terminal_reason = None
                 last_step = None
             elif phase == "step_start":
                 last_phase = "model-response"
@@ -795,6 +843,9 @@ class DshWebAgentExecutor:
                 last_phase = "step-settlement"
             elif phase == "turn_end":
                 last_phase = "continuation-settlement"
+                pending_turn = None
+                if isinstance(event.raw.get("reason"), dict):
+                    terminal_reason = dict(event.raw["reason"])
                 last_step = None
             elif event.type == "tool_call":
                 last_phase = "tool-call"
@@ -804,10 +855,13 @@ class DshWebAgentExecutor:
                 last_phase = "process-exit"
                 last_step = None
                 final_received_at = now
-            elif event.type in ("thinking", "text") and last_phase not in (
-                "turn-start", "continuation-settlement", "process-exit",
-            ):
-                last_phase = "step-settlement"
+                if isinstance(event.raw.get("reason"), dict):
+                    terminal_reason = dict(event.raw["reason"])
+            elif event.type in ("thinking", "text") and last_phase == "model-response":
+                # Content belongs to the current model step. It proves neither a
+                # step boundary nor completion of provider retries, so retain
+                # the model-step budget until an explicit protocol transition.
+                last_phase = "model-response"
             if previous_phase != last_phase:
                 phase_started_at = now
 
@@ -880,13 +934,12 @@ class DshWebAgentExecutor:
         try:
             while True:
                 now = time.monotonic()
-                wall_age = now - start
                 silence_age = now - last_io_at
                 if drain_deadline is not None:
                     if now >= drain_deadline:
                         cleanup_started = True
                         _kill_dsh(timed_out or "bounded drain expired")
-                elif wall_age > wall_timeout:
+                elif now > wall_not_before:
                     timed_out = f"wall-timeout after {wall_timeout}s (" + _phase_diagnostics(now) + ")"
                     drain_deadline = now + self.cfg.drain_timeout_s
                     continue
@@ -946,14 +999,28 @@ class DshWebAgentExecutor:
                         startup_diagnostics.append(diagnostic)
                         logger.warning("[dsh-exec] diagnostic: %s", diagnostic)
                     continue
+                call_id = str(ev.raw.get("callId") or "")
+                if ev.type == "tool_result":
+                    # Only a same-call execution may inherit a name. An explicit
+                    # raw result "tool" is untrusted and cannot affect preview.
+                    ev.tool_name = call_names.get(call_id)
+                    ev.tool_name_correlated = ev.tool_name is not None
+                elif ev.type == "tool_call" and ev.tool_name and call_id:
+                    call_names[call_id] = ev.tool_name
                 if ev.type == "tool_call" and ev.tool_name:
-                    call_id = str(ev.raw.get("callId") or "")
                     budget = next(
                         (value for prefix, value in tool_timeouts.items() if ev.tool_name.startswith(prefix)),
                         float(silence_timeout),
                     )
                     if call_id and call_id not in active_calls:
-                        active_calls[call_id] = (ev.tool_name, time.monotonic(), budget)
+                        started_at = time.monotonic()
+                        active_calls[call_id] = (ev.tool_name, started_at, budget)
+                        # 合法长工具优先于整会话墙钟：工具自身预算仍先到，
+                        # 墙钟只在其后保留一段收尾宽限，绝不提前截断执行。
+                        wall_not_before = max(
+                            wall_not_before,
+                            started_at + budget + self.cfg.wall_finalization_grace_s,
+                        )
                 _finish_call(ev)
                 _observe_progress(ev, time.monotonic())
                 # Redact before yielding: raw dsh JSONL still exists only on
@@ -968,7 +1035,8 @@ class DshWebAgentExecutor:
                             raw[key] = _redact_dsh_diagnostic(raw[key], sensitive_values)
                     protected = DshEvent(
                         type=protected.type, raw=raw, session_id=protected.session_id,
-                        tool_name=protected.tool_name, text=protected.text,
+                        tool_name=protected.tool_name,
+                        tool_name_correlated=protected.tool_name_correlated, text=protected.text,
                         usage=protected.usage, error=message,
                     )
                 yield protected
@@ -983,7 +1051,7 @@ class DshWebAgentExecutor:
             elif proc.returncode:
                 for diagnostic in startup_diagnostics:
                     yield DshEvent(type="diagnostic", text=diagnostic)
-                yield DshEvent(type="error", error=f"dsh exited {proc.returncode}")
+                yield DshEvent(type="error", error=_exit_failure(proc.returncode))
             else:
                 logger.info("[dsh-exec] completed rc=0 in %.1fs", time.monotonic() - start)
         finally:

@@ -30,8 +30,10 @@ from deeptutor.testlab_backend.models.infra_target import InfraTarget
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REMOTE_ROOT = "/root/perftest/deeptutor_execution"
-DEFAULT_PYTHON = "/root/perftest/server_bundle_scenarios/.venv/bin/python"
+DEFAULT_REMOTE_ROOT = "/opt/deeptutor/deeptutor_execution"
+DEFAULT_PYTHON = "/opt/deeptutor/venv/bin/python"
+REMOTE_STAGE_ROOT = "/tmp/deeptutor-input"
+SUDO = "sudo -n --"
 RESULT_PREFIX = "PERF_RESULT_JSON::"
 MAX_INPUT_FILES = 8
 MAX_INPUT_BYTES = 128 * 1024 * 1024
@@ -144,18 +146,19 @@ class RemoteProcess(Protocol):
 
 
 def _read_bounded(stream: Any, limit: int = _CONTROL_OUTPUT_LIMIT) -> bytes:
+    """限制内存而非停止消费：防止 apt/pip 等长输出填满管道导致子进程僵等。"""
     chunks: list[bytes] = []
-    remaining = limit + 1
-    while remaining > 0:
-        chunk = stream.read(min(4096, remaining))
+    retained = 0
+    while True:
+        chunk = stream.read(4096)
         if not chunk:
             break
         if isinstance(chunk, str):
             chunk = chunk.encode("utf-8", errors="replace")
-        chunks.append(bytes(chunk))
-        remaining -= len(chunk)
-        if sum(map(len, chunks)) > limit:
-            break
+        data = bytes(chunk)
+        if retained < limit:
+            chunks.append(data[:limit - retained])
+            retained += len(chunks[-1])
     return b"".join(chunks)[:limit]
 
 
@@ -171,7 +174,7 @@ def _control_command(client: Any, command: str, timeout: int = 30) -> tuple[int,
     return rc, out, err
 
 
-def _require_control_ok(client: Any, command: str, action: str) -> str:
+def _require_control_ok(client: Any, command: str, action: str, *, worker: InfraTarget | None = None) -> str:
     rc, out, err = _control_command(client, command)
     if rc != 0:
         detail = (err or out).strip()[-1000:]
@@ -179,10 +182,64 @@ def _require_control_ok(client: Any, command: str, action: str) -> str:
     return out
 
 
+def _remote_command(command: str, worker: InfraTarget | None) -> str:
+    """root 直接执行；普通账号只能以非交互 sudo 运行服务端固定命令。"""
+    return f"{SUDO} /bin/sh -c {shlex.quote(command)}" if worker and worker.username != "root" else command
+
+
+def create_remote_run_dir(client: Any, config: RemoteWorkerConfig, worker: InfraTarget) -> None:
+    parent = posixpath.dirname(config.remote_dir)
+    mkdir = f"mkdir -p {shlex.quote(parent)} && mkdir {shlex.quote(config.remote_dir)} && chown -R {shlex.quote(worker.username)} {shlex.quote(config.remote_dir)}"
+    _require_control_ok(client, _remote_command(mkdir, worker), "远端唯一运行目录创建", worker=worker)
+
+
+def _transport_path(client: Any, worker: InfraTarget | None) -> str:
+    """固定、以登录用户为属主的上传中继，避免普通用户直接写 root 工作区。"""
+    username = getattr(client, "_deeptutor_username", None) or getattr(worker, "username", None)
+    return posixpath.join(REMOTE_STAGE_ROOT, _component(username, "worker.username"))
+
+
+def stage_path(client: Any, worker: InfraTarget | None, run_uuid: str, name: str) -> str:
+    return posixpath.join(_transport_path(client, worker), _component(run_uuid, "run_uuid"), _component(name, "stage_file"))
+
+
+def _upload_file(client: Any, worker: InfraTarget, local: Path, remote: str, run_uuid: str) -> None:
+    staged = stage_path(client, worker, run_uuid, Path(local).name)
+    parent = posixpath.dirname(staged)
+    _require_control_ok(client, f"mkdir -p {shlex.quote(parent)} && chmod 700 {shlex.quote(parent)}", "文件传输中继创建")
+    sftp = client.open_sftp()
+    try:
+        sftp.put(str(local), staged)
+        sftp.chmod(staged, 0o600)
+    finally:
+        sftp.close()
+    command = f"install -m 600 -o {shlex.quote(worker.username)} -g {shlex.quote(worker.username)} {shlex.quote(staged)} {shlex.quote(remote)}"
+    _require_control_ok(client, _remote_command(command, worker), "文件移入受控运行目录", worker=worker)
+
+
+def _release_remote_run_dir(client: Any, config: RemoteWorkerConfig, worker: InfraTarget) -> None:
+    """子进程结束后，仅交还本次 UUID 目录；不放宽父目录、其他运行或 /tmp 的权限。"""
+    command = _remote_command(
+        f"chown -R {shlex.quote(worker.username)} {shlex.quote(config.remote_dir)}",
+        worker,
+    )
+    _require_control_ok(client, command, "本次运行目录属主交接", worker=worker)
+
+
+def _download_file(client: Any, worker: InfraTarget, remote: str, local: Path, run_uuid: str) -> None:
+    # 打包完成后本 UUID 目录及证据已交还登录账号，直接读取，避免 root 再复制出不可读文件。
+    sftp = client.open_sftp()
+    try:
+        sftp.get(remote, str(local))
+    finally:
+        sftp.close()
+
+
 class _ChannelRemoteProcess:
-    def __init__(self, client: Any, channel: Any, stdout: Any, pid: int) -> None:
+    def __init__(self, client: Any, channel: Any, stdout: Any, pid: int, worker: InfraTarget | None = None) -> None:
         self._client = client
         self._channel = channel
+        self._worker = worker
         self.stdout = stdout
         self.pid: int | None = pid
         self.returncode: int | None = None
@@ -213,7 +270,7 @@ class _ChannelRemoteProcess:
             raise RemoteExecutionError("远端进程没有可核验的 PID，未伪造取消")
         if not isinstance(self.pid, int) or self.pid <= 0:
             raise RemoteExecutionError("远端 PID 非法")
-        command = f"kill -{signal} -- -{self.pid}"
+        command = _remote_command(f"kill -{signal} -- -{self.pid}", self._worker)
         rc, out, err = _control_command(self._client, command, timeout=10)
         if rc != 0 and self.poll() is None:
             raise RemoteExecutionError(
@@ -244,15 +301,17 @@ async def cancel_process(process: RemoteProcess, grace_seconds: float = 8) -> No
         await asyncio.to_thread(process.wait, 5)
 
 
-def _start_remote_process(client: Any, config: RemoteWorkerConfig) -> RemoteProcess:
+def _start_remote_process(client: Any, config: RemoteWorkerConfig, worker: InfraTarget | None = None) -> RemoteProcess:
     script = posixpath.join(config.remote_dir, "perf_test.py")
     inner = (
-        "echo $$; exec PYTHONUNBUFFERED=1 "
+        "echo $$; exec env PYTHONUNBUFFERED=1 "
+        f"EVALSCOPE_OUTPUT_DIR={shlex.quote(posixpath.join(config.remote_dir, 'outputs', config.scenario_identifier))} "
         f"{shlex.quote(config.python_executable)} {shlex.quote(script)}"
     )
-    command = (
-        f"cd {shlex.quote(config.remote_dir)} && "
-        f"setsid /bin/sh -c {shlex.quote(inner)} 2>&1"
+    # 不能使用固定的场景共享 outputs：每次运行有独立 UUID，取消也不触碰历史目录。
+    command = _remote_command(
+        f"cd {shlex.quote(config.remote_dir)} && setsid /bin/sh -c {shlex.quote(inner)} 2>&1",
+        worker,
     )
     transport = client.get_transport()
     if transport is None:
@@ -267,7 +326,7 @@ def _start_remote_process(client: Any, config: RemoteWorkerConfig) -> RemoteProc
     if not text.isdigit() or int(text) <= 0:
         channel.close()
         raise RemoteExecutionError("远端执行器未返回合法 PID，未登记伪进程")
-    return _ChannelRemoteProcess(client, channel, stdout, int(text))
+    return _ChannelRemoteProcess(client, channel, stdout, int(text), worker)
 
 
 def _pump_lines(process: RemoteProcess, live: Any, prefix: str) -> tuple[dict | None, int]:
@@ -315,6 +374,90 @@ def _pump_lines(process: RemoteProcess, live: Any, prefix: str) -> tuple[dict | 
     return payload, int(process.wait())
 
 
+_LLM_TARGET_PROBE = r'''
+import json,ssl,sys,urllib.error,urllib.request
+cfg=json.load(sys.stdin)
+base=cfg['url'].rstrip('/')
+if base.endswith('/chat/completions'):base=base[:-len('/chat/completions')]
+request=urllib.request.Request(base+'/models',headers={'Authorization':'Bearer '+cfg['key']})
+try:
+    with urllib.request.urlopen(request,timeout=8,context=ssl.create_default_context()) as response:
+        if response.status!=200:raise SystemExit('模型端点返回 HTTP '+str(response.status))
+        body=json.load(response)
+except urllib.error.HTTPError as exc:
+    raise SystemExit('模型端点返回 HTTP '+str(exc.code))
+except Exception as exc:
+    raise SystemExit('模型端点不可达: '+type(exc).__name__)
+models={item.get('id') for item in body.get('data',[]) if isinstance(item,dict)} if isinstance(body,dict) else set()
+if cfg['model'] not in models:raise SystemExit('模型 ID 不存在或大小写不匹配: '+cfg['model'])
+print(json.dumps({'model':cfg['model'],'model_list_verified':True},ensure_ascii=False))
+'''
+
+
+async def precheck_llm_target(worker: InfraTarget, cfg: dict) -> dict:
+    """从所选压测机探测 /models；密钥只走 stdin，绝不能出现在 argv。"""
+    import importlib.util
+    from deeptutor.testlab_backend.config.settings import settings
+    credential_root = Path(settings.perf_workspace_root).resolve()
+    credential_module = credential_root / "creds.py"
+    if not credential_module.resolve().is_relative_to(credential_root):
+        raise RemoteExecutionError("性能工作区凭据模块越界")
+    spec = importlib.util.spec_from_file_location("deeptutor_perf_limits", credential_module)
+    if spec is None or spec.loader is None:
+        raise RemoteExecutionError("无法加载项目性能参数")
+    limits = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(limits)
+    CONC_LIMITS, MODEL_IDS = limits.CONC_LIMITS, limits.MODEL_IDS
+    model = str(cfg.get("model") or "")
+    # 生产和内网网关对同一模型族的 ID 大小写不同；限额按模型族绑定，最终
+    # 要求由所选压测机查询到的 /models 逐字包含 cfg.model，绝不静默换名。
+    key = next((key for key, value in MODEL_IDS.items() if value.casefold() == model.casefold()), None)
+    if key is None:
+        raise RemoteExecutionError(f"模型不在项目受支持清单: {model}")
+    total_cap, per_key_cap = CONC_LIMITS[key]
+    max_concurrency = min(total_cap, per_key_cap * max(1, len(cfg.get("api_keys") or [])))
+    tiers = cfg.get("sweep_tiers") or [cfg.get("concurrency") or 1]
+    if any(int(level) > max_concurrency for level in tiers):
+        raise RemoteExecutionError(f"模型 {model} 的并发档 {tiers} 超出核定上限 {max_concurrency}，请先修改场景，未启动压测")
+    client = await asyncio.to_thread(_connect, worker)
+    try:
+        command = _remote_command(f"{shlex.quote(DEFAULT_PYTHON)} -c {shlex.quote(_LLM_TARGET_PROBE)}", worker)
+        stdin, stdout, stderr = await asyncio.to_thread(client.exec_command, command, timeout=20)
+        payload = json.dumps({"url": cfg.get("base_url") or "", "key": cfg.get("api_key") or "", "model": cfg.get("model") or ""}).encode("utf-8")
+        await asyncio.to_thread(stdin.write, payload)
+        await asyncio.to_thread(stdin.flush)
+        await asyncio.to_thread(stdin.channel.shutdown_write)
+        out = await asyncio.to_thread(_read_bounded, stdout)
+        err = await asyncio.to_thread(_read_bounded, stderr)
+        rc = await asyncio.to_thread(stdout.channel.recv_exit_status)
+        if rc:
+            detail = (err or out).decode("utf-8", errors="replace").strip()[-1000:]
+            raise RemoteExecutionError(f"压测机模型目标预检失败(exit={rc}): {detail}")
+        return json.loads(out.decode("utf-8")) if out else {}
+    finally:
+        await asyncio.to_thread(client.close)
+
+
+async def test_worker_runtime(worker: InfraTarget) -> dict:
+    """HTTP/WS 层面只展示非敏感环境信息；不启动压测，也不发模型请求。"""
+    client = await asyncio.to_thread(_connect, worker)
+    checks = {}
+    try:
+        for category, probe in (("llm", "import evalscope"), ("business", "import locust,pytest")):
+            command = _remote_command(f"{shlex.quote(DEFAULT_PYTHON)} -c {shlex.quote(probe)}", worker)
+            rc, out, err = await asyncio.to_thread(_control_command, client, command)
+            checks[category] = {"available": rc == 0, "error": (err or out).strip()[-500:] if rc else None}
+        return {"success": True,
+                "ready": {category: result["available"] for category, result in checks.items()},
+                "dependencies": checks,
+                "remote_root": DEFAULT_REMOTE_ROOT, "python_executable": DEFAULT_PYTHON,
+                "message": "SSH 已连接；大模型与业务压测依赖状态如下（两类引擎独立就绪）"}
+    except Exception as exc:
+        return {"success": False, "ready": False, "dependencies": checks, "message": _safe_error(exc, worker)}
+    finally:
+        await asyncio.to_thread(client.close)
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -332,6 +475,25 @@ def _regular_file(path: Path, label: str) -> None:
         raise RemoteExecutionError(f"{label} 必须是非符号链接的普通文件")
     if path.stat().st_size > MAX_TEXT_BYTES:
         raise RemoteExecutionError(f"{label} 超过单文件 10MiB 限制")
+
+
+def _script_thresholds(path: Path) -> dict:
+    """读取已发送的 THRESHOLDS，避免相信远端额外回报或不可追踪的另套阈值。"""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id != "THRESHOLDS":
+            continue
+        call = node.value
+        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "loads" and len(call.args) == 1):
+            value = ast.literal_eval(call.args[0])
+            thresholds = json.loads(value) if isinstance(value, str) else value
+            if isinstance(thresholds, dict):
+                return thresholds
+    raise RemoteExecutionError("执行脚本缺少唯一可核验的 THRESHOLDS")
 
 
 def _rewrite_llm_dataset_path(source: bytes, remote_dataset: str) -> bytes:
@@ -491,19 +653,17 @@ for name,digest in hashes.items():
 '''
 
 
-def _upload_and_install(client: Any, archive: Path, archive_sha: str, config: RemoteWorkerConfig) -> None:
+def _upload_and_install(client: Any, archive: Path, archive_sha: str, config: RemoteWorkerConfig,
+                        worker: InfraTarget | None = None) -> None:
     remote_archive = posixpath.join(config.remote_dir, "bundle.tar.gz")
-    sftp = client.open_sftp()
-    try:
-        sftp.put(str(archive), remote_archive)
-        sftp.chmod(remote_archive, 0o600)
-    finally:
-        sftp.close()
-    command = (
+    if worker is None:
+        raise RemoteExecutionError("上传输入包必须绑定已选压测机")
+    _upload_file(client, worker, archive, remote_archive, config.run_uuid)
+    command = _remote_command((
         f"{shlex.quote(config.python_executable)} -c {shlex.quote(_REMOTE_INSTALL)} "
         f"{shlex.quote(remote_archive)} {shlex.quote(config.remote_dir)} {shlex.quote(archive_sha)}"
-    )
-    _require_control_ok(client, command, "远端输入包校验/解包")
+    ), worker)
+    _require_control_ok(client, command, "远端输入包校验/解包", worker=worker)
 
 
 _REMOTE_PACKAGE_EVIDENCE = r'''
@@ -538,13 +698,17 @@ pathlib.Path('evidence.manifest.json').write_text(json.dumps({'version':1,'files
 '''
 
 
-def _package_remote_evidence(client: Any, config: RemoteWorkerConfig, category: str) -> None:
+def _package_remote_evidence(client: Any, config: RemoteWorkerConfig, category: str,
+                             worker: InfraTarget | None = None) -> None:
     roots = ("allure-results", "results") if category == "business" else ("outputs",)
-    command = (
+    command = _remote_command((
         f"cd {shlex.quote(config.remote_dir)} && {shlex.quote(config.python_executable)} "
         f"-c {shlex.quote(_REMOTE_PACKAGE_EVIDENCE)} {' '.join(shlex.quote(root) for root in roots)}"
-    )
-    _require_control_ok(client, command, "远端证据打包")
+    ), worker)
+    _require_control_ok(client, command, "远端证据打包", worker=worker)
+    if worker is None:
+        raise RemoteExecutionError("证据属主交接必须绑定已选压测机")
+    _release_remote_run_dir(client, config, worker)
 
 
 def _safe_member_name(name: str) -> PurePosixPath:
@@ -646,21 +810,18 @@ def _download_restore_evidence(
     config: RemoteWorkerConfig,
     category: str,
     script: Path,
+    worker: InfraTarget | None = None,
 ) -> dict[str, str]:
     from deeptutor.testlab_backend.services import allure_report
 
-    _package_remote_evidence(client, config, category)
+    if worker is None:
+        raise RemoteExecutionError("回收证据必须绑定已选压测机")
+    _package_remote_evidence(client, config, category, worker)
     with tempfile.TemporaryDirectory(prefix="deeptutor-remote-evidence-") as temporary:
         staged = Path(temporary)
         archive, manifest = staged / "evidence.tar.gz", staged / "evidence.manifest.json"
-        sftp = client.open_sftp()
-        try:
-            remote_archive = posixpath.join(config.remote_dir, "evidence.tar.gz")
-            remote_manifest = posixpath.join(config.remote_dir, "evidence.manifest.json")
-            sftp.get(remote_archive, str(archive))
-            sftp.get(remote_manifest, str(manifest))
-        finally:
-            sftp.close()
+        for name, destination in (("evidence.tar.gz", archive), ("evidence.manifest.json", manifest)):
+            _download_file(client, worker, posixpath.join(config.remote_dir, name), destination, config.run_uuid)
         records = _verified_evidence(archive, manifest)
         names = set(records)
         if category == "business":
@@ -720,11 +881,16 @@ def _download_restore_evidence(
         return {"remote_evidence_dir": str(run_destination), "manifest_sha256": _sha256_file(manifest)}
 
 
-def _validated_metrics(payload: dict | None, category: str, rc: int) -> dict:
+def _validated_metrics(payload: dict | None, category: str, rc: int, live: Any | None = None) -> dict:
     from deeptutor.testlab_backend.services import perf_evalscope
 
     if rc != 0:
-        raise RemoteExecutionError(f"远端执行失败(exit={rc})，不采用结果行伪装成功")
+        lines = list(getattr(live, "tail_lines", None) or [])
+        detail = "\n".join(lines[-6:])[-2000:]
+        suffix = f"；远端末端输出:\n{detail}" if detail else ""
+        raise RemoteExecutionError(
+            f"远端执行失败(exit={rc})，不采用结果行伪装成功{suffix}",
+        )
     if payload is None:
         raise RemoteExecutionError("远端未产生 PERF_RESULT_JSON 结果(no-result)")
     if payload.get("error"):
@@ -789,6 +955,7 @@ async def collect_remote_child(
     try:
         config = RemoteWorkerConfig(project_identifier, scenario_identifier, str(run_id), category)
         cfg["worker"] = worker_public_config(worker)
+        from deeptutor.testlab_backend.services import perf_evalscope
         script = await asyncio.to_thread(
             _validated_script, script_path, category, project_identifier, scenario_identifier,
         )
@@ -803,17 +970,12 @@ async def collect_remote_child(
             )
             client = await asyncio.to_thread(_connect, worker)
             # 此函数只在用户已选择运行后调用；预检不包含任何模型/业务请求。
-            probe = "import evalscope" if category == "llm" else "import pytest, locust"
-            await asyncio.to_thread(
-                _require_control_ok, client,
-                f"{shlex.quote(config.python_executable)} -c {shlex.quote(probe)}",
-                "远端依赖预检",
-            )
-            parent = posixpath.dirname(config.remote_dir)
-            mkdir = f"mkdir -p {shlex.quote(parent)} && mkdir {shlex.quote(config.remote_dir)}"
-            await asyncio.to_thread(_require_control_ok, client, mkdir, "远端唯一运行目录创建")
-            await asyncio.to_thread(_upload_and_install, client, archive, archive_sha, config)
-            process = await asyncio.to_thread(_start_remote_process, client, config)
+            probe = "import evalscope" if category == "llm" else "import locust, pytest"
+            command = _remote_command(f"{shlex.quote(config.python_executable)} -c {shlex.quote(probe)}", worker)
+            await asyncio.to_thread(_require_control_ok, client, command, "远端依赖预检", worker=worker)
+            await asyncio.to_thread(create_remote_run_dir, client, config, worker)
+            await asyncio.to_thread(_upload_and_install, client, archive, archive_sha, config, worker)
+            process = await asyncio.to_thread(_start_remote_process, client, config, worker)
             live.proc = process
             logger.info(
                 "远端性能 child 已启动 worker=%s run=%s remote_dir=%s",
@@ -824,13 +986,25 @@ async def collect_remote_child(
                 if process.poll() is None:
                     await cancel_process(process)
                 return None, "任务被取消"
-            metrics = _validated_metrics(payload, category, rc)
-            evidence = await asyncio.to_thread(
-                _download_restore_evidence, client, config, category, script,
+            # 阈值失败携带唯一完整结果行，后端独立计算原因；其他非零不得伪装成功。
+            failure_reasons = perf_evalscope.evaluate_thresholds(
+                payload or {}, _script_thresholds(script),
+            ) if category == "llm" and rc == 2 else []
+            measurement_failure = (category == "llm" and rc == 2
+                                   and payload is not None and bool(failure_reasons))
+            metrics = _validated_metrics(
+                payload, category, 0 if measurement_failure else rc, live,
             )
+            evidence = await asyncio.to_thread(
+                _download_restore_evidence, client, config, category, script, worker,
+            )
+            if measurement_failure:
+                metrics["aborted_by_thresholds"] = failure_reasons
             metrics["remote_execution"] = {
                 "worker": worker_public_config(worker), "run_uuid": config.run_uuid,
                 "remote_dir": config.remote_dir, "evidence": evidence,
+                "input_package_sha256": archive_sha,
+                "remote_exit_code": rc, "thresholds_passed": not failure_reasons,
             }
             return metrics, None
     except asyncio.CancelledError:

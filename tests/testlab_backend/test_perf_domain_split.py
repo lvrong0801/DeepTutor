@@ -6,7 +6,7 @@ import pytest
 
 from deeptutor.testlab_backend.services import perf_script
 from deeptutor.testlab_backend.services.perf_domains import run_domains, workspace_domain
-from deeptutor.testlab_backend.services.perf_report import report_file
+from deeptutor.testlab_backend.services.perf_report import existing_report_file, report_file
 
 
 def test_domain_paths_and_legacy_fallbacks(monkeypatch, tmp_path):
@@ -18,6 +18,11 @@ def test_domain_paths_and_legacy_fallbacks(monkeypatch, tmp_path):
     assert perf_script.script_abspath("PR-1/PS-1/perf_test.py") == tmp_path / "perftest/PR-1/PS-1/perf_test.py"
     assert workspace_domain("agent/PR-1/PS-1/perf_test.py") is None
     assert report_file("PR-1", "PFR-1", "business").is_relative_to(tmp_path / "perftest_business")
+    llm_run = SimpleNamespace(category="llm", identifier="PFR-038", config={"scope": "operation"}, report_path=None)
+    current = report_file("PR-1", "PFR-038", "llm")
+    current.parent.mkdir(parents=True)
+    current.write_text("大模型性能报告", encoding="utf-8")
+    assert existing_report_file(llm_run, "PR-1") == current
 
 
 @pytest.mark.asyncio

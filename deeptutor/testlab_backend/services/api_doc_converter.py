@@ -11,9 +11,30 @@ import logging
 import re
 from typing import Any
 
-from deeptutor.testlab_backend.core.llms import get_backup_text_model, get_text_model
+from deeptutor.testlab_backend.core.llms import (
+    build_document_text_model,
+    get_backup_text_model,
+    is_model_timeout,
+)
 
 logger = logging.getLogger(__name__)
+
+DOCUMENT_MODEL_REQUEST_TIMEOUT = 300
+
+
+class DocumentConversionError(ValueError):
+    """不包含文档、模型响应正文或请求参数的转换错误。"""
+
+
+class DocumentModelTimeoutError(DocumentConversionError):
+    """所有实际可用模型均未在规定时间内返回。"""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"文档转换模型响应超时（单次请求超过 {DOCUMENT_MODEL_REQUEST_TIMEOUT} 秒）。"
+            "请稍后重试；若长文档反复超时，请拆分文档后上传。"
+        )
+
 
 _CONVERT_PROMPT = """你是 API 文档结构化专家。请把下面的接口文档内容转换成合法的 OpenAPI 3.0.x JSON 对象。
 
@@ -22,7 +43,7 @@ _CONVERT_PROMPT = """你是 API 文档结构化专家。请把下面的接口文
 2. 结构必须是:{{"openapi":"3.0.0","info":{{"title":...,"version":...}},"paths":{{...}}}},paths 不能为空。
 3. paths 的键是接口路径(如 /api/v1/users),值按 HTTP 方法小写键(get/post/put/delete/patch)组织。
 4. 每个 operation 尽量给出:summary(接口名称)、description、tags(按文档章节/模块分组,取第一个为主标签)、parameters(query/path/header 参数,含 name/in/required/schema.description)、requestBody(content.application/json.schema,从请求参数表/示例还原 properties 与类型)、responses(至少 "200",从响应字段表/示例还原 schema)。
-5. 只收录文档里真实存在的接口,禁止臆造接口、参数或字段;文档没写明的字段类型用 string 兜底,required 只在文档明确标注必填时置 true。
+5. 只收录文档里真实存在的接口,禁止臆造接口、参数、字段、类型、必填性或示例;文档未明确类型不得默认 string,required 只在文档明确标注必填时置 true。
 6. 路径中的变量统一为 /users/{{id}} 形式并配同名 path parameters。
 7. 若文档含统一前缀(如 /api/v1)且接口路径未自带,请补全。
 
@@ -63,7 +84,7 @@ def _validate_spec(spec: Any) -> None:
 
 
 def _get_model():
-    model = get_text_model()
+    model = build_document_text_model()
     backup = get_backup_text_model()
     return model.with_fallbacks([backup]) if backup is not None else model
 
@@ -113,7 +134,12 @@ def _first_tag(op: dict[str, Any]) -> str:
 
 
 def analyze_openapi_coverage(spec: dict[str, Any]) -> dict[str, Any]:
-    """逐接口评估还原完整度,给前端预览/质量报告用。warnings 全空即结构完整。"""
+    """区分可定向补齐的问题与普通提示，不减少信息来美化提示数量。"""
+    refinements = {
+        (entry.get("method"), entry.get("path")): entry
+        for entry in spec.get("x-testlab-refinements", [])
+        if isinstance(entry, dict)
+    }
     rows: list[dict[str, Any]] = []
     for path, item in _as_dict(spec.get("paths")).items():
         if not isinstance(item, dict):
@@ -123,35 +149,62 @@ def analyze_openapi_coverage(spec: dict[str, Any]) -> dict[str, Any]:
                 continue
             raw_params = op.get("parameters")
             params = raw_params if isinstance(raw_params, list) else []
-            body_props = _body_properties(op)
-            warnings: list[str] = []
-            if method.lower() in _METHODS_WITH_BODY and not op.get("requestBody"):
-                warnings.append("缺请求体定义")
-            if not params and not body_props:
-                warnings.append("无参数信息")
-            body_types = {
-                (p or {}).get("type", "string")
-                for p in body_props.values()
-                if isinstance(p, dict)
-            }
-            if body_props and body_types <= {"string"}:
-                warnings.append("字段类型全为 string(文档未标注类型?)")
+            issues: list[dict[str, str]] = []
+
+            def issue(code: str, field: str, message: str, *, info: bool = False) -> None:
+                issues.append({
+                    "code": code, "field": field, "message": message,
+                    "severity": "info" if info else "review",
+                })
+
             if not _has_success_schema(op):
-                warnings.append("响应无结构定义")
+                issue("missing_response_schema", "responses", "缺少响应结构，需对照原文补齐或人工确认")
+            body_props = _body_properties(op)
+            declared_paths = {
+                param.get("name") for param in params
+                if isinstance(param, dict) and param.get("in") == "path" and param.get("required") is True
+            }
+            for variable in sorted(set(re.findall(r"\{([^{}]+)\}", path))):
+                if variable not in declared_paths:
+                    issue("required_path_parameter", "parameters", f"缺少必填 path 参数: {variable}")
+            if method.lower() in _METHODS_WITH_BODY and not op.get("requestBody"):
+                issue("missing_request_body", "requestBody", "缺少请求体定义")
+            if not params and not body_props:
+                issue(
+                    "missing_parameters", "parameters", "未发现参数，需确认文档是否确实无参数",
+                    info=method.lower() not in _METHODS_WITH_BODY,
+                )
+            body_types = {
+                value.get("type") for value in body_props.values()
+                if isinstance(value, dict) and isinstance(value.get("type"), str)
+            }
+            if body_props and not body_types:
+                issue("missing_field_types", "requestBody", "字段类型未在原文明确标注，不自动生成 string", info=True)
+            if body_props and body_types == {"string"}:
+                issue("unverified_field_types", "requestBody", "字段均为 string，需核对是否为模型推断", info=True)
+
+            meta = refinements.get((method.upper(), path), {"status": "not_required", "source": []})
+            key = (method.upper(), path)
             summary = op.get("summary")
             rows.append({
-                "method": method.upper(),
+                "method": key[0],
                 "path": path,
                 "summary": summary if isinstance(summary, str) else "",
                 "tag": _first_tag(op),
                 "parameter_count": len(params) + len(body_props),
-                "warnings": warnings,
+                "warnings": [entry["message"] for entry in issues],
+                "issues": issues,
+                "severity": "review" if any(entry["severity"] == "review" for entry in issues) else "info",
+                "refinement": meta,
             })
     rows.sort(key=lambda r: (r["tag"], r["path"], r["method"]))
-    need_review = sum(1 for r in rows if r["warnings"])
     return {
         "rows": rows,
-        "summary": {"total": len(rows), "need_review": need_review},
+        "summary": {
+            "total": len(rows),
+            "need_review": sum(row["severity"] == "review" for row in rows),
+            "info_count": sum(row["severity"] == "info" for row in rows),
+        },
     }
 
 
@@ -161,12 +214,23 @@ async def convert_doc_text_to_openapi(doc_text: str, filename: str) -> dict[str,
         raise ValueError("文档文本为空,无法转换")
 
     model = _get_model()
+    bounded_model = model.bind(timeout=DOCUMENT_MODEL_REQUEST_TIMEOUT)
     messages: list[dict[str, str]] = [
         {"role": "user", "content": _CONVERT_PROMPT.format(doc_text=doc_text)},
     ]
     last_error = "未知错误"
     for attempt in range(2):
-        response = await model.ainvoke(messages)
+        logger.info("API 文档转换模型调用开始: attempt=%d input_chars=%d", attempt + 1, len(doc_text))
+        try:
+            response = await bounded_model.ainvoke(messages)
+        except Exception as exc:
+            logger.error(
+                "API 文档转换模型调用失败: attempt=%d error_type=%s",
+                attempt + 1, type(exc).__name__,
+            )
+            if is_model_timeout(exc):
+                raise DocumentModelTimeoutError() from exc
+            raise DocumentConversionError("文档转换模型暂不可用，请稍后重试") from exc
         content = response.content
         if not isinstance(content, str):
             content = "".join(
@@ -177,10 +241,18 @@ async def convert_doc_text_to_openapi(doc_text: str, filename: str) -> dict[str,
             spec = json.loads(raw)
             _validate_spec(spec)
             logger.info(
-                "API 文档转换成功: %s,接口数=%d(第 %d 次尝试)",
-                filename, len(spec["paths"]), attempt + 1,
+                "API 文档转换成功: paths=%d attempt=%d",
+                len(spec["paths"]), attempt + 1,
             )
-            return spec
+            from deeptutor.testlab_backend.services.api_doc_refinement import (
+                refine_openapi_information,
+                required_path_parameters_missing,
+            )
+
+            refined = await refine_openapi_information(spec, doc_text, model)
+            unresolved = len(required_path_parameters_missing(refined))
+            logger.info("API 文档定向补充完成: unresolved_path_parameters=%d", unresolved)
+            return refined
         except (json.JSONDecodeError, ValueError) as e:
             last_error = str(e)[:500]
             logger.warning("API 文档转换校验失败(第 %d 次): %s", attempt + 1, last_error)

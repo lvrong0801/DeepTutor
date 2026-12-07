@@ -276,7 +276,7 @@ class WebTestRun(Base, UUIDMixin, TimestampMixin):
     report_path: Mapped[str | None] = mapped_column(
         String(2048),
         nullable=True,
-        comment="测试报告文件路径 (MinIO)"
+        comment="本地 Allure HTML 相对路径 (allure-reports/{project}/{run}/index.html)；MinIO 附件另存"
     )
     screenshots_path: Mapped[str | None] = mapped_column(
         String(2048),

@@ -60,7 +60,10 @@ from deeptutor.testlab_backend.models.skill_package import SkillPackage, SkillAg
 from deeptutor.testlab_backend.models.web_test import WebTest, WebTestRun, WebTestResult
 from deeptutor.testlab_backend.models.web_function import WebFunction, WebSubFunction
 from deeptutor.testlab_backend.models.dataset import Dataset  # noqa: F401  (create_all 建表需先 import)
-from deeptutor.testlab_backend.models.case_gen_runtime import CaseGenTaskState  # noqa: F401
+from deeptutor.testlab_backend.models.case_gen_runtime import (  # noqa: F401
+    CaseGenBackendOwner,
+    CaseGenTaskState,
+)
 from deeptutor.testlab_backend.models.infra_target import InfraTarget  # noqa: F401
 from deeptutor.testlab_backend.models.llm_env_profile import LlmEnvProfile  # noqa: F401
 from deeptutor.testlab_backend.models.perf_test import PerfScenario, PerfRun  # noqa: F401
@@ -175,6 +178,13 @@ async def lifespan(app: FastAPI):
 
     await recover_running_tasks()
 
+    # API case generation runs only on this backend. After a real backend
+    # restart its former asyncio runners cannot still be alive.
+    from deeptutor.testlab_backend.services.case_gen_state import heal_stale_task_states
+
+    await heal_stale_task_states()
+    from deeptutor.testlab_backend.services.case_gen_state import stop_task_owner
+
     from deeptutor.testlab_backend.services.web_case_runner import recover_web_runs
 
     await recover_web_runs()
@@ -196,9 +206,13 @@ async def lifespan(app: FastAPI):
     task_scheduler.start()
     await task_scheduler.load_all()
 
-    yield
-
-    task_scheduler.shutdown()
+    try:
+        yield
+    finally:
+        try:
+            task_scheduler.shutdown()
+        finally:
+            await stop_task_owner()
 
     # 关闭 PostgreSQL 连接池
     await engine.dispose()

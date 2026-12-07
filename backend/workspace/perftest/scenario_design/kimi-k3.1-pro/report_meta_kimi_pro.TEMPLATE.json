@@ -1,0 +1,86 @@
+{
+  "project": "京算超节点项目",
+  "platform": "DGX-B300（8×B300 / 节点）",
+  "gateway": "new-api 网关 /v1/chat/completions",
+  "loadgen": "阿里云压测机（与网关同云内网）",
+  "tool": "evalscope perf（固定输入/输出长度 × 并发梯度）",
+  "date": "TODO_YYYYMMDD",
+  "discard_s": 180,
+  "topology_note": "三模型均为跨节点多机部署，单模型独占其节点，模型之间不共享加速卡（2026-11-06 机房实际部署口径）；预填充与解码为统一实例，未做 PD 分离",
+  "pd_separated": false,
+  "conc_limit_note": "各模型的并发测试上限为项目核定的服务承载上限（受服务端限流与资源配额约束），并非硬件极限；测试档位以此为天花板，因此报告中的「可支撑并发」应理解为在当前核定上限内已验证的承载能力，实际潜力可能更高。",
+  "badges": [
+    "DS/Kimi 官方为 block-FP8，GLM 为 BF16",
+    "跨节点多机部署",
+    "生产网关实测"
+  ],
+  "bottleneck_hint": "各场景约束均来自 TTFT（预填充排队），TPOT/解码侧未构成瓶颈。当前部署为预填充与解码统一实例（未做 PD 分离），因此提升承载能力的方向是横向扩副本／扩节点；若后续引入 PD 分离，则应优先增加预填充侧算力或提高 P:D 配比，而不是继续抬高单实例并发。",
+  "models": {
+    "KIMI_PRO": {
+      "name": "Kimi-K3.1-Pro",
+      "nodes": 2,
+      "cards_per_node": 8,
+      "cards": 16,
+      "cards_label": "2 节点 × 8 卡 = 16 卡",
+      "parallel": "每节点 1 副本：TP=8，PP=1，未启用 DP / MoE EP（监控仅见 tp_rank 0–7、moe_ep_rank 恒为 0）",
+      "water": "TODO_撞线后回填",
+      "conc_limit": "TODO_撞线后回填",
+      "precision": "FP8（block-fp8；与官方 moonshotai/Kimi-K2-Instruct 一致，官方 README 原文 checkpoints stored in block-fp8）",
+      "serving": "SGLang 统一实例（未 PD 分离）；每节点 1 副本、张量并行 8 路，2 节点共 16 卡"
+    }
+  },
+  "kv_pool": {
+    "_source": "Grafana sglang:max_total_num_tokens（2026-11-06 实测）",
+    "_note": "单副本 KV 池容量，用于判断长上下文档位能否继续加并发；128K × 4 并发仅占池 9% 以内，说明 128K 档受限于预填充耗时与并发上限，不是显存。",
+    "KIMI_PRO": {
+      "tokens_per_replica": 5863936,
+      "replicas": 2,
+      "used_at_128k_c4_pct": 8.9,
+      "_note": "TODO_待研发回填"
+    }
+  },
+  "measured_speed": {
+    "_source": "Grafana 7 天实测（2026-11-06）",
+    "KIMI": {
+      "ttft_s": 2.429,
+      "queue_s": 1.588,
+      "prefill_tok_s": 8837,
+      "tpot_ms_avg": 31.35,
+      "gen_peak_tok_s": 4443,
+      "kv_peak_usage": 0.77
+    },
+    "GLM": {
+      "ttft_s": 0.435,
+      "queue_s": 0.029,
+      "prefill_tok_s": 3276,
+      "tpot_ms_avg": 23.74,
+      "gen_peak_tok_s": 2792,
+      "kv_peak_usage": 0.07
+    },
+    "DS": {
+      "ttft_s": 1.219,
+      "queue_s": 0.525,
+      "prefill_tok_s": 16600,
+      "tpot_ms_avg": 10.87,
+      "gen_peak_tok_s": 19554,
+      "kv_peak_usage": 0.19
+    }
+  },
+  "_TODO_需要你补的字段": [
+    "models.DS.parallel      监控显示 DS 为 2 副本 × 4 卡（2 个调度端口/节点），与 11-04 记录的“跨节点单实例 TP=8”矛盾，需研发确认以哪个为准",
+    "framework_version       推理框架版本号（已从指标前缀 sglang: 确认是 SGLang，版本号未在监控中暴露）",
+    "network                 节点间互联（IB / RoCE 带宽），跨节点部署时影响 TTFT 解释力"
+  ],
+  "_已确认_2026-11-06": [
+    "Kimi-K3：2 节点 × 8 卡 = 16 卡；每节点 1 副本，TP=8、PP=1，无 DP/EP",
+    "GLM-5.3：2 节点 × 8 卡 = 16 卡；每节点 1 副本，TP=8 + DP 注意力 8 + MoE EP=8",
+    "DeepSeek-V4.1-Flash：2 节点 × 4 卡 = 8 卡；监控见 2 个调度端口/节点 × 2 卡",
+    "并发上限沿用 11-04 核定值：Kimi 128 / GLM 512 / DS 1024（报告须注明非硬件极限）",
+    "权重精度（2026-11-07 按各模型官方口径对齐）：DS-4.1-Flash = FP8 block-wise（与官方 DeepSeek-V3.2-Exp 一致）；GLM-5.3 = BF16（与官方 GLM-4.7 满血版一致，官方另有 -FP8 变体）；Kimi-K3 = FP8 block-fp8（与官方 Kimi-K2-Instruct 一致）",
+    "PD 分离：未启用（统一实例）",
+    "推理框架：SGLang（指标前缀 sglang:*，2026-11-06 监控确认）",
+    "并行切分来自监控标签实测：sglang:num_running_reqs 系列自带 tp_rank / pp_rank / dp_rank / moe_ep_rank"
+  ],
+  "_selftest": false,
+  "_kimi_pro_template": "从 report_KIMI 的 meta.json 拷来, 待研发回填 water/conc_limit/cards/precision 后改名 report_meta_kimi_pro.json 使用"
+}

@@ -1,0 +1,64 @@
+{
+  "scenario_id": "REPLACE_WITH_NEW_SCENARIO",
+  "run_id": "REPLACE_WITH_NEW_UNIQUE_RUN",
+  "model_key": "REPLACE_MODEL_KEY",
+  "model_id": "REPLACE_CASE_SENSITIVE_MODEL_ID",
+  "form": "dataset",
+  "slo": {
+    "profile_id": "dataset_8k_1k",
+    "unit": "concurrent_requests",
+    "request_ttft_p99_ms": 2000.0,
+    "request_tpot_p99_ms": 80.0,
+    "request_slo_basis": "request_ttft_and_tpot_limits",
+    "task_e2e_p95_ms": 10000.0,
+    "complete_task_success_pct": 99.0,
+    "technical_error_pct": 1.0,
+    "tool_execution": "none",
+    "status": "recommended_test_target_not_signed_business_sla"
+  },
+  "workload": {
+    "input_tokens": 8192,
+    "output_tokens": 1024,
+    "turns": 1,
+    "tool_execution": "none",
+    "cache_state": "warm_candidate"
+  },
+  "scan": {
+    "start_concurrency": 128,
+    "step": 32,
+    "end_concurrency": 544,
+    "discard_s": 180,
+    "measure_s": 1800,
+    "cooldown_s": 30,
+    "terminal_grace_s": 1800
+  },
+  "concurrency_guard": {
+    "total_limit": 1024,
+    "per_key_limit": 544,
+    "key_count": 1
+  },
+  "execution": {
+    "slo_stop_policy": "observe_and_continue",
+    "transport_failure_policy": "hold_for_reverify",
+    "fallback_enabled": false,
+    "max_reverify_per_tier": 1,
+    "request_timeout_s": 1800.0,
+    "connect_timeout_s": 30.0,
+    "operator_confirmation": "I_UNDERSTAND_THIS_CAN_ISSUE_MODEL_REQUESTS"
+  },
+  "runtime": {
+    "mode": "openai_http",
+    "source": {
+      "expected_hostname": "REPLACE_WITH_VERIFIED_LOAD_GENERATOR_HOSTNAME",
+      "host_role": "dedicated_aliyun_load_generator"
+    },
+    "allowed_imports": {
+      "socket": "socket",
+      "urllib.request": "urllib.request"
+    }
+  },
+  "target": {
+    "base_url": "http://REPLACE_TARGET_IP:REPLACE_PORT/v1",
+    "credential_env": "MODEL_GATEWAY_API_KEY"
+  }
+}

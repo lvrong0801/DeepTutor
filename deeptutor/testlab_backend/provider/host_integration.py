@@ -141,13 +141,10 @@ async def _revoke_after_failure(run_id: str, session_factory) -> None:
             pass
     try:
         cleanup.result()
-    except asyncio.CancelledError:
-        # A genuine cleanup cancellation remains distinguishable from an
-        # ordinary revoke failure. The Driver decides whether it can propagate.
-        raise
     except Exception:
-        # One error is logged at this owning boundary. Do not also retrieve and
-        # log the same exception in a `finally` block, masking the original Run.
+        # The separate revoke task is the single side-effect owner. Log its
+        # failure here so composition cancellation cannot hide a leaked grant;
+        # the surrounding run keeps its original result or business exception.
         logger.error("testcase grant cleanup failed after composition error", exc_info=True)
 
 
@@ -176,18 +173,24 @@ class PreparedTestcaseHost:
 async def revoke_testcase_host_run(
     run: PreparedTestcaseHost, *, session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Retire one run after DSH has released its writer; never erase receipts."""
-    from deeptutor.testlab_backend.provider.grants import revoke_run_grant
-
-    async with session_factory() as db:
+    """Shield this run's own revoke while propagating ordinary cleanup failures."""
+    cleanup = asyncio.create_task(_revoke_registered_run(run.run_id, session_factory))
+    cancelled = False
+    while not cleanup.done():
         try:
-            revoked = await revoke_run_grant(db, run.run_id)
-            if not revoked:
-                raise RuntimeError("cannot revoke a missing testcase Host grant")
-            await db.commit()
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            cancelled = True
         except Exception:
-            await db.rollback()
-            raise
+            # The independent task owns the revoke; inspect its outcome below.
+            pass
+    try:
+        cleanup.result()
+    finally:
+        if cancelled:
+            # Repeated caller cancellation never cancels the already-started
+            # revoke task, but is still visible to the outer run.
+            raise asyncio.CancelledError()
 
 
 class TestcaseHostSettings(BaseModel):

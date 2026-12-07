@@ -1,6 +1,9 @@
 import asyncio
+import inspect
 import json
+import os
 import sys
+import typing
 import threading
 import time
 from collections import deque
@@ -19,6 +22,7 @@ from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import (
     begin_dsh_capture,
     finish_dsh_capture,
     _assert_dangerous_host_tools_disabled,
+    _disabled_dsh_capture,
     _mcp_tool_timeouts,
     _model_step_timeout,
     _redact_dsh_diagnostic,
@@ -29,6 +33,12 @@ DISABLED_ROWS = [
     {"id": plugin_id, "disabled": True}
     for plugin_id in ("tool-pwsh", "tool-bash", "tool-edit_file", "tool-fs")
 ]
+
+
+def test_dsh_config_honors_the_explicit_node_runtime(monkeypatch):
+    monkeypatch.setenv("TESTLAB_DSH_NODE_BIN", "D:/Node.js/node.exe")
+    monkeypatch.setattr(dsh_executor.shutil, "which", lambda _name: "C:/host/node.exe")
+    assert DshConfig().node_bin == "D:/Node.js/node.exe"
 
 
 def empty_testcase_evidence():
@@ -235,10 +245,16 @@ def test_browser_event_redacts_raw_escaped_and_url_encoded_synthetic_values():
         "callId": "browser_type:1",
         "result": {"text": secret, "alias": "TESTLAB_DATA_PASSWORD"},
     }))
+    event.tool_name = "mcp__testlab_biz__delete_web_sub_function"
+    event.tool_name_correlated = True
+    event.error = secret
     executor = DshWebAgentExecutor()
     executor.protect_browser_secrets((secret,))
     redacted = executor._redact_browser_event(event)
     assert redacted is not event
+    assert redacted.tool_name == event.tool_name
+    assert redacted.tool_name_correlated is True
+    assert redacted.error == "[REDACTED]"
     assert secret not in json.dumps(redacted.raw, ensure_ascii=False)
     assert "[REDACTED]" in redacted.raw["result"]["text"]
     assert redacted.raw["result"]["alias"] == "TESTLAB_DATA_PASSWORD"
@@ -302,7 +318,7 @@ def test_model_budget_uses_real_idle_retry_and_backoff_configuration(tmp_path):
 class ProtocolProcess:
     """A minimal synchronous Popen contract with no real process or browser."""
 
-    next_pid = iter(range(321, 400))
+    next_pid = iter(range(321, 1000))
 
     def __init__(self, script):
         self.pid = next(ProtocolProcess.next_pid)
@@ -396,7 +412,7 @@ def _protocol_executor(
     return executor, process
 
 
-async def _collect_protocol(executor, *, process, eof=True, timeout=8):
+async def _collect_protocol(executor, *, process, eof=True, timeout=8, returncode=0):
     """Drive blocking stdout with real delays and collect through pipe cleanup."""
     done = asyncio.Event()
     events = []
@@ -413,7 +429,9 @@ async def _collect_protocol(executor, *, process, eof=True, timeout=8):
             time.sleep(delay)
             process.emit(event)
         if eof:
-            process.finish()
+            # The OS child exits only after all final protocol lines are written.
+            # A nonzero exit is a separate fact; do not invent a delayed stop race.
+            process.stop(returncode)
 
     producer = asyncio.get_running_loop().run_in_executor(None, produce)
     task = asyncio.create_task(collect())
@@ -430,11 +448,7 @@ async def _collect_protocol(executor, *, process, eof=True, timeout=8):
         try:
             await asyncio.gather(task, producer, return_exceptions=True)
         finally:
-            print("LIFECYCLE", {
-                "events": [event.type for event in events],
-                "closed": process.stdout.closed,
-                "readers-alive": [reader.is_alive() for reader in process.stdout.reader_threads],
-            }, flush=True)
+            process.stop(1)
         raise
     return events
 
@@ -455,6 +469,51 @@ def test_wall_budget_precedes_longer_model_phase_and_reopens_bounded_drain(tmp_p
         assert events[-1].error.startswith("wall-timeout after 0.05s")
         assert "phase=model-response" in events[-1].error
         assert process.kills
+        assert process.stdout.closed
+
+    asyncio.run(exercise())
+
+
+def test_json_scalar_parser_control_reproduces_historical_error_with_guard_retained():
+    """An isolated old parser proves the original traceback; source stays protected."""
+    source = inspect.getsource(dsh_executor.DshEvent.from_json_line)
+    assert "not isinstance(ev, dict)" in source
+    namespace = {"json": json, "Optional": typing.Optional}
+    from textwrap import dedent
+    historical_source = dedent(source).replace("@classmethod\n", "").replace(
+        "    if not isinstance(ev, dict):",
+        "    if False and not isinstance(ev, dict):",
+    )
+    exec("from __future__ import annotations\n" + historical_source, namespace)
+    old_factory = namespace["from_json_line"]
+    with pytest.raises(AttributeError, match="'str' object has no attribute 'get'"):
+        old_factory(dsh_executor.DshEvent, '"ordinary tool stdout"')
+    assert dsh_executor.DshEvent.from_json_line('"ordinary tool stdout"') is None
+    event = dsh_executor.DshEvent.from_json_line('{"type":"final","text":"retained"}')
+    assert event is not None and event.text == "retained"
+
+
+def test_non_protocol_jsonl_does_not_drop_tool_result_or_final_event(tmp_path, monkeypatch):
+    async def exercise():
+        executor, process = _protocol_executor(tmp_path, monkeypatch, [
+            (0.02, {"type": "tool_result", "callId": "fixture_tool:1",
+                    "status": "completed", "result": {"passed": 7, "failed": 2}}),
+            (0, {"type": "final", "text": "7 passed, 2 failed"}),
+        ])
+        for line in (
+            b'"a merged tool stdout line"\n',
+            b'["tool stderr mixed into the JSONL stream"]\n',
+            b'null\n',
+            b'not valid JSON: ordinary diagnostic\n',
+        ):
+            process.stdout.lines.put(line)
+        events = await _collect_protocol(executor, process=process)
+
+        assert [event.type for event in events] == ["tool_result", "final"]
+        assert events[0].raw["result"] == {"passed": 7, "failed": 2}
+        assert events[1].text == "7 passed, 2 failed"
+        assert not any(event.type == "error" for event in events)
+        assert not process.kills
         assert process.stdout.closed
 
     asyncio.run(exercise())
@@ -496,6 +555,40 @@ def test_delayed_model_output_survives_ordinary_180_second_silence(tmp_path, mon
     asyncio.run(exercise())
 
 
+def test_unfinished_automatic_followup_turn_preserves_final_text_and_fails_closed(tmp_path, monkeypatch):
+    async def exercise():
+        executor, process = _protocol_executor(tmp_path, monkeypatch, [
+            (0, {"type": "status", "phase": "turn_end", "turn": 2, "reason": {"kind": "completed"}}),
+            (0, {"type": "status", "phase": "turn_start", "turn": 3}),
+            (0, {"type": "final", "reason": None, "text": "前一轮回答"}),
+        ])
+        events = await _collect_protocol(executor, process=process, returncode=1)
+        assert events[-2].type == "final" and events[-2].text == "前一轮回答"
+        assert events[-1].type == "error"
+        assert "dsh exited 1" in events[-1].error
+        assert "终态=missing" in events[-1].error
+        assert "未结束轮次=3" in events[-1].error
+
+    asyncio.run(exercise())
+
+
+def test_terminal_reason_survives_event_redaction_and_reports_underlying_error(tmp_path, monkeypatch):
+    async def exercise():
+        executor, process = _protocol_executor(tmp_path, monkeypatch, [
+            (0, {"type": "status", "phase": "turn_end", "turn": 4,
+                 "reason": {"kind": "error", "error": {"code": "provider_error", "message": "attested-secret-value"}}}),
+            (0, {"type": "final", "reason": None, "text": "前一轮回答"}),
+        ])
+        executor.protect_browser_secrets(("attested-secret-value",))
+        events = await _collect_protocol(executor, process=process, returncode=1)
+        assert events[-1].type == "error"
+        assert "终态=error" in events[-1].error
+        assert "provider_error" in events[-1].error
+        assert "attested-secret-value" not in events[-1].error
+
+    asyncio.run(exercise())
+
+
 def test_turn_end_allows_delayed_child_followup_turn(tmp_path, monkeypatch):
     async def exercise():
         executor, process = _protocol_executor(tmp_path, monkeypatch, [
@@ -526,6 +619,57 @@ def test_final_then_eof_returns_immediately_without_final_exit_timeout(tmp_path,
         assert events[-1].type == "final"
         assert not process.kills
         assert process.stdout.closed
+
+    asyncio.run(exercise())
+
+
+def test_opaque_tool_result_keeps_call_name_and_final_text(tmp_path, monkeypatch):
+    async def exercise():
+        tool = "mcp__testlab_biz__save_web_test_report"
+        call_id = "call_opaque_protocol_id"
+        executor, process = _protocol_executor(tmp_path, monkeypatch, [
+            (0, {"type": "tool_call", "tool": tool, "callId": call_id,
+                 "input": {"report_path": "a.html", "report_content": "<html></html>"}}),
+            # The result contains no name; its opaque ID must not masquerade as one.
+            (0.02, {"type": "tool_result", "callId": call_id,
+                    "status": "completed", "result": {"code": "report_input_conflict"}}),
+            (0, {"type": "final", "reason": {"kind": "completed"},
+                 "text": "report_input_conflict"}),
+        ])
+        events = await _collect_protocol(executor, process=process)
+        assert [event.type for event in events] == ["tool_call", "tool_result", "final"]
+        assert events[1].tool_name == tool, events[1]
+        assert events[1].tool_name_correlated is True
+        assert events[1].raw["callId"] == call_id
+        assert not any(event.type == "error" for event in events)
+        assert events[-1].text == "report_input_conflict"
+        assert not process.kills
+
+    asyncio.run(exercise())
+
+
+def test_unpaired_tool_result_does_not_infer_name_from_opaque_id():
+    event = dsh_executor.DshEvent.from_json_line(json.dumps({
+        "type": "tool_result", "callId": "call_unmatched_id", "result": {"code": "x"},
+    }))
+    assert event.tool_name is None
+    legacy = dsh_executor.DshEvent.from_json_line(json.dumps({
+        "type": "tool_result", "callId": "legacy_tool:2", "status": "completed",
+    }))
+    assert legacy.tool_name == "legacy_tool"
+
+
+def test_tool_response_explicit_name_cannot_be_spoofed_before_yield(tmp_path, monkeypatch):
+    async def exercise():
+        call_id = "call_spoof_check"
+        executor, process = _protocol_executor(tmp_path, monkeypatch, [
+            (0, {"type": "tool_call", "tool": "real_tool", "callId": call_id}),
+            (0, {"type": "tool_result", "callId": call_id, "tool": "unreal_tool",
+                 "status": "completed", "result": {"success": False}}),
+        ])
+        events = await _collect_protocol(executor, process=process)
+        assert events[-1].tool_name == "real_tool"
+        assert events[-1].raw["tool"] == "unreal_tool"  # untouched audit evidence
 
     asyncio.run(exercise())
 
@@ -779,7 +923,7 @@ def test_failed_dsh_preserves_redacted_stdio_diagnostics(tmp_path, monkeypatch):
         events = await collect_events(executor)
         assert [(event.type, event.text, event.error) for event in events] == [
             *[("diagnostic", f"tail-{index}", None) for index in range(10, 30)],
-            ("error", None, "dsh exited 1"),
+            ("error", None, "dsh exited 1: 终态=missing，原因=未提供终态原因；请查看 final.reason 和历史执行证据"),
         ]
         assert not any(
             event.text and "diagnostic-test-secret" in event.text for event in events
@@ -813,7 +957,7 @@ def test_structured_startup_error_is_delivered_redacted_with_exit_status(tmp_pat
         assert events[0].error == (
             'session "session-old" was recorded in old cwd; Authorization: <redacted>'
         )
-        assert events[-1].error == "dsh exited 1"
+        assert events[-1].error.startswith("dsh exited 1: 终态=missing")
         for event in events:
             assert "synthetic-startup-secret" not in json.dumps(event.raw) + str(event.error) + str(event.text)
 
@@ -1021,7 +1165,9 @@ def test_final_session_id_is_recovered_after_worker_memory_loss(tmp_path, monkey
         async def fake_stream(self, *args, **kwargs):
             session = graph._get_session_id(thread_id)
             yield dsh_executor.DshEvent(type="session", session_id=session)
-            yield dsh_executor.DshEvent(type="final", text="真实最终文本")
+            yield dsh_executor.DshEvent(
+                type="final", text="真实最终文本", raw={"reason": {"kind": "error", "detail": "上游终态"}},
+            )
 
         monkeypatch.setattr(dsh_executor.DshWebAgentExecutor, "__init__", lambda self, cfg: None)
         monkeypatch.setattr(dsh_executor.DshWebAgentExecutor, "stream_chat", fake_stream)
@@ -1047,13 +1193,144 @@ def test_final_session_id_is_recovered_after_worker_memory_loss(tmp_path, monkey
         meta = result["messages"][0].additional_kwargs["dsh_meta"]
         assert meta["dsh_session_id"] == "session-from-disk"
         assert result["messages"][0].content == "真实最终文本"
+        assert meta["dsh_terminal_reason"] == {"kind": "error", "detail": "上游终态"}
+
+    asyncio.run(exercise())
+
+
+def test_non_protocol_jsonl_still_reaches_web_driver_final_message(tmp_path, monkeypatch):
+    """Exercise real stream parsing, cleanup, runner, and Web Pregel."""
+    async def produce_process_output(process):
+        """Close the fake OS pipe after each scheduled protocol event."""
+        for delay, event in process.script:
+            await asyncio.sleep(delay)
+            process.emit(event)
+        process.stop(0)
+
+    async def exercise():
+        from contextlib import asynccontextmanager
+        from unittest.mock import AsyncMock
+        from langchain_core.messages import AIMessage, HumanMessage
+        from deeptutor.testlab_backend.agents.web_mcp import (
+            dsh_driver_graph as graph,
+            shared_browser,
+        )
+        from deeptutor.testlab_backend.agents.web_mcp.dsh_assets import (
+            DshAgentAssets, DshRunControl, PreparedRuntime,
+        )
+        from deeptutor.testlab_backend.provider import host_integration
+
+        control = DshRunControl()
+        execution_root = tmp_path / "runtime" / "executions" / "mixed-jsonl"
+        execution_root.mkdir(parents=True)
+        prepared = PreparedRuntime(
+            [], {}, execution_id="execution-mixed-jsonl",
+            execution_root=execution_root, control=control, learning_active=True,
+        )
+        assets = DshAgentAssets(
+            agent_slug="web_agent", prompt_base_file=None,
+            prompt_loader=lambda: "offline protocol fixture", biz_mcp_url=None,
+            inherit_mcp_bindings=False, memory_ws_root=None, enable_tool_guards=True,
+        )
+        for name, replacement in (
+            ("resolve_bound_mcp_assets", AsyncMock(return_value=(assets, False))),
+            ("scope_memory_workspace", AsyncMock(return_value=assets)),
+            ("prepare_runtime_config", AsyncMock(return_value=prepared)),
+            ("render_patch_yml_for_assets", AsyncMock(return_value=execution_root / "cordis.patch.yml")),
+            ("build_runtime_env_for_assets", AsyncMock(return_value={})),
+        ):
+            monkeypatch.setattr(graph, name, replacement)
+        monkeypatch.setattr(graph, "runtime_dir_for", lambda _: tmp_path / "runtime" / "thread")
+        monkeypatch.setattr(
+            host_integration.TestcaseHostSettings, "from_environment",
+            classmethod(lambda _cls: host_integration.TestcaseHostSettings(node_bin="fixture-node.exe")),
+        )
+        monkeypatch.setattr(
+            host_integration, "install_web_guard_preload",
+            lambda path, *, node_bin=None: path.write_text("// offline fixture\n", encoding="utf-8"),
+        )
+        @asynccontextmanager
+        async def no_browser_lock(_context):
+            yield
+        monkeypatch.setattr(shared_browser, "shared_browser_lock", no_browser_lock)
+        async def begin_capture(**_kwargs):
+            return _disabled_dsh_capture(**{
+                key: _kwargs[key]
+                for key in ("agent", "thread_id", "execution_id", "artifact_dir", "origin")
+            })
+        # This fixture must not read or mutate the real learning capture DB.
+        monkeypatch.setattr(graph, "begin_dsh_capture", begin_capture)
+        graph._thread_to_session.clear()
+
+        protocol_executor, process = _protocol_executor(tmp_path, monkeypatch, [
+            (0.02, {"type": "tool_call", "callId": "fixture_tool:1", "tool": "fixture_tool",
+                    "input": {"suite": "offline"}}),
+            (0, {"type": "tool_result", "callId": "fixture_tool:1", "status": "completed",
+                 "result": {"passed": 7, "failed": 2}}),
+            (0, {"type": "final", "text": "7 passed, 2 failed"}),
+        ])
+        process.stdout.lines.put(b'"a non-object protocol scalar"\n')
+        process.stdout.lines.put(b'["another non-object protocol scalar"]\n')
+        # Only the ownership boundary is synthetic: its stream_chat is the real
+        # executor class and its stdout drives the real parser and cleanup.
+        monkeypatch.setattr(graph, "DshWebAgentExecutor", lambda _config: protocol_executor)
+        from deeptutor.testlab_backend.agents.web_mcp import dsh_executor
+        monkeypatch.setattr(dsh_executor.DshWebAgentExecutor, "protect_browser_secrets", lambda _self, _values: None)
+        finished = []
+        async def capture_finish(_capture, **kwargs):
+            finished.append(kwargs)
+        monkeypatch.setattr(graph, "finish_dsh_capture", capture_finish)
+        monkeypatch.setattr(graph, "cleanup_browser_secret_files", lambda *_args: None)
+
+        async def run_pregel():
+            return await graph._build_pregel(control).ainvoke(
+                {"messages": [HumanMessage(content="preserve this offline turn")]},
+                {"configurable": {"thread_id": "thread-mixed-jsonl"}},
+            )
+
+        turn = asyncio.create_task(run_pregel())
+        producer = asyncio.create_task(produce_process_output(process))
+        try:
+            result = await asyncio.wait_for(asyncio.shield(turn), timeout=8)
+            await asyncio.wait_for(producer, timeout=1)
+        except BaseException:
+            process.stop(1)
+            turn.cancel()
+            producer.cancel()
+            await asyncio.gather(turn, producer, return_exceptions=True)
+            raise
+        assert process.stdout.closed
+        assert all(
+            not reader.is_alive()
+            for reader in process.stdout.reader_threads
+        )
+        messages = [message for message in result["messages"] if isinstance(message, AIMessage)]
+        assert len(messages) == 1
+        message = messages[0]
+        assert message.content == "7 passed, 2 failed"
+        assert message.additional_kwargs["dsh_meta"]["dsh_error"] is None
+        assert message.additional_kwargs["dsh_meta"]["dsh_tool_calls"] == [
+            {"name": "fixture_tool", "callId": "fixture_tool:1"},
+        ]
+        assert message.additional_kwargs["dsh_meta"]["dsh_tool_call_count"] == 1
+        assert finished[0]["outcome"] == "completed"
+        assert finished[0]["final_text"] == "7 passed, 2 failed"
+        assert finished[0]["tool_calls"][0]["callId"] == "fixture_tool:1"
+        assert process.stdout.closed
+        assert not process.kills
 
     asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("driver_kind", ["generic", "web"])
-@pytest.mark.parametrize("scenario", ["completed", "dsh_error", "python_error", "cancel"])
-def test_runner_capture_finishes_once_for_each_outcome(driver_kind, scenario, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scenario", [
+    "completed", "dsh_error", "python_error", "cancel", "rounds", "final_only",
+    "capture", "capture_finish_failure", "capture_finish_after_cancel",
+    "secret_cleanup_failure", "cleanup_capture_cancel",
+])
+def test_runner_capture_finishes_once_for_each_outcome(
+    driver_kind, scenario, tmp_path, monkeypatch, caplog,
+):
     async def exercise():
         from contextlib import asynccontextmanager
         from unittest.mock import AsyncMock
@@ -1065,18 +1342,21 @@ def test_runner_capture_finishes_once_for_each_outcome(driver_kind, scenario, tm
         from deeptutor.testlab_backend.agents.web_mcp.dsh_assets import (
             DshAgentAssets, DshRunControl, PreparedRuntime,
         )
-        from deeptutor.testlab_backend.agents.web_mcp.dsh_run_capture import DshRunCapture
         from deeptutor.testlab_backend.agents.web_mcp import shared_browser
 
         # Both Web entry points exercise the same declared guard configuration.
         slug = "web_agent"
         web_preloads = []
 
+        # Both entry points must give the trusted Node executable to preload and
+        # DshConfig; the local stream below makes no real model invocation.
+        from deeptutor.testlab_backend.provider import host_integration
+        setting = host_integration.TestcaseHostSettings(node_bin="D:/Node.js/node.exe")
+        monkeypatch.setattr(
+            host_integration.TestcaseHostSettings, "from_environment",
+            classmethod(lambda _cls: setting),
+        )
         if driver_kind == "generic":
-            monkeypatch.setenv("TESTLAB_DSH_NODE_BIN", "D:/Node.js/node.exe")
-            # Node resolution is a configuration boundary test, not a second
-            # real model invocation. The stream itself remains local below.
-            from deeptutor.testlab_backend.provider import host_integration
             monkeypatch.setattr(
                 host_integration, "install_web_guard_preload",
                 lambda _path, _package=None, *, node_bin=None: web_preloads.append(node_bin),
@@ -1137,12 +1417,34 @@ def test_runner_capture_finishes_once_for_each_outcome(driver_kind, scenario, tm
                 yield dsh_executor.DshEvent(
                     type="session", session_id=f"session-{driver_kind}-{scenario}",
                 )
-                if scenario == "completed":
+                if scenario in (
+                    "completed", "capture_finish_failure", "capture_finish_after_cancel",
+                    "secret_cleanup_failure", "cleanup_capture_cancel",
+                ):
                     yield dsh_executor.DshEvent(
                         type="tool_call", tool_name="fixture_tool",
                         raw={"callId": "call-1", "input": {"safe": True}},
                     )
                     yield dsh_executor.DshEvent(type="final", text="captured answer")
+                elif scenario == "rounds":
+                    yield dsh_executor.DshEvent(type="final", text="previous answer", raw={
+                        "reason": {"kind": "completed", "detail": "previous round"},
+                    })
+                    yield dsh_executor.DshEvent(
+                        type="status", raw={"phase": "turn_start"},
+                    )
+                    yield dsh_executor.DshEvent(type="status", raw={
+                        "phase": "turn_end",
+                        "reason": {"kind": "completed", "detail": "current round"},
+                    })
+                    yield dsh_executor.DshEvent(type="final", text="current answer")
+                elif scenario == "final_only":
+                    yield dsh_executor.DshEvent(
+                        type="text", text="intermediate answer without terminal reason",
+                    )
+                    yield dsh_executor.DshEvent(type="final", text="final-only answer", raw={
+                        "reason": {"kind": "completed", "detail": "final metadata"},
+                    })
                 elif scenario == "dsh_error":
                     yield dsh_executor.DshEvent(type="error", error="synthetic dsh error")
                     yield dsh_executor.DshEvent(type="error", error="dsh exited 1")
@@ -1165,13 +1467,35 @@ def test_runner_capture_finishes_once_for_each_outcome(driver_kind, scenario, tm
             def observe(self, event):
                 self.observed.append(event)
 
-            async def finish(self, **kwargs):
-                self.finishes.append(kwargs)
-                return {"queued": False}
-
         capture = RecordingCapture()
-        begin = AsyncMock(return_value=capture)
-        monkeypatch.setattr(DshRunCapture, "begin", begin)
+        finished = []
+
+        async def begin(**_kwargs):
+            if scenario == "capture":
+                raise RuntimeError("synthetic capture initialization failure")
+            return capture
+        monkeypatch.setattr(module, "begin_dsh_capture", begin)
+
+        async def finish(observed_capture, **kwargs):
+            assert observed_capture is capture
+            finished.append(kwargs)
+            if scenario == "cleanup_capture_cancel":
+                raise asyncio.CancelledError()
+            if scenario in ("capture_finish_failure", "capture_finish_after_cancel"):
+                if scenario == "capture_finish_after_cancel":
+                    # Only the outer task is cancelled; shielding must let the
+                    # already-started capture record its terminal exception.
+                    invoke_task.cancel()
+                    await asyncio.sleep(0)
+                raise RuntimeError("synthetic capture finish failure")
+
+        secret_cleanup = []
+        def cleanup(*_args):
+            secret_cleanup.append(True)
+            if scenario == "secret_cleanup_failure":
+                raise RuntimeError("synthetic secret cleanup failure")
+        monkeypatch.setattr(module, "finish_dsh_capture", finish)
+        monkeypatch.setattr(module, "cleanup_browser_secret_files", cleanup)
         state = {"messages": [HumanMessage(content="capture this input")]}
         config = {
             "configurable": {"thread_id": f"thread-{driver_kind}-{scenario}"}, "metadata": {},
@@ -1182,62 +1506,87 @@ def test_runner_capture_finishes_once_for_each_outcome(driver_kind, scenario, tm
         else:
             invoke = lambda: graph._dsh_runner_node(state, config, run_control=control)
 
+        if scenario == "capture":
+            with pytest.raises(RuntimeError, match="synthetic capture initialization failure"):
+                await invoke()
+            assert secret_cleanup == [True]
+            assert finished == []
+            assert len(spawned) == 1
+            return
         if scenario == "python_error":
             with pytest.raises(RuntimeError, match="synthetic stream failure"):
                 await invoke()
-        elif scenario == "cancel":
+        elif scenario in ("cancel", "cleanup_capture_cancel"):
             with pytest.raises(asyncio.CancelledError):
                 await invoke()
+        elif scenario == "capture_finish_after_cancel":
+            invoke_task = asyncio.create_task(invoke())
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(invoke_task, 5)
         else:
             result = await invoke()
             message = result["messages"][0]
             assert message.additional_kwargs["dsh_meta"]["execution_id"] == execution_id
-            if scenario == "completed":
+            if scenario in (
+                "completed", "capture_finish_failure", "secret_cleanup_failure",
+            ):
                 assert message.content == "captured answer"
+            elif scenario == "rounds":
+                assert message.content == "current answer"
+                # Final-only events do not clear the current round's turn_end.
+                assert message.additional_kwargs["dsh_meta"]["dsh_terminal_reason"] == {
+                    "kind": "completed", "detail": "current round",
+                }
+            elif scenario == "final_only":
+                assert message.additional_kwargs["dsh_meta"]["dsh_terminal_reason"] == {
+                    "kind": "completed", "detail": "final metadata",
+                }
 
         expected_outcome = {
-            "completed": "completed", "dsh_error": "error",
-            "python_error": "error", "cancel": "cancelled",
-        }[scenario]
+            "python_error": "error", "dsh_error": "error", "cancel": "cancelled",
+            "cleanup_capture_cancel": "completed",
+        }.get(scenario, "completed")
         assert len(spawned) == 1, "capture 不得重复执行 DSH"
-        import os
-        import shutil
+        assert spawned[0].node_bin == setting.node_bin
         if driver_kind == "generic":
-            expected_node = os.environ["TESTLAB_DSH_NODE_BIN"]
-            assert web_preloads == [expected_node]
-        else:
-            expected_node = shutil.which("node") or "node"
-        assert spawned[0].node_bin == expected_node
-        begin.assert_awaited_once_with(
-            agent=slug, thread_id=f"thread-{driver_kind}-{scenario}",
-            execution_id=execution_id, artifact_dir=execution_root / "learning",
-            origin="production",
-            skill_manifest_sha256=dsh_executor.skill_manifest_sha256(prepared.skills_dirs),
-        )
-        assert len(capture.finishes) == 1
-        finished = capture.finishes[0]
-        assert finished["outcome"] == expected_outcome
-        assert finished["session_id"] == f"session-{driver_kind}-{scenario}"
-        assert finished["user_input"] == "capture this input"
-        if scenario == "completed":
-            assert finished["final_text"] == "captured answer"
-            assert finished["tool_calls"] == [{
-                "name": "fixture_tool", "callId": "call-1", "input": {"safe": True},
-            }]
+            assert web_preloads == [setting.node_bin]
+        assert secret_cleanup == [True]
+        assert len(finished) == 1
+        completed_capture = finished[0]
+        assert completed_capture["outcome"] == expected_outcome
+        assert completed_capture["session_id"] == f"session-{driver_kind}-{scenario}"
+        assert completed_capture["user_input"] == "capture this input"
+        if scenario not in ("dsh_error", "python_error", "cancel"):
             assert [event.type for event in capture.observed] == [
                 "session", "tool_call", "final",
-            ]
-        elif scenario == "dsh_error":
-            assert [event.type for event in capture.observed] == ["session", "error", "error"]
-        else:
+            ] if scenario not in ("rounds", "final_only") else ([
+                "session", "final", "status", "status", "final",
+            ] if scenario == "rounds" else ["session", "text", "final"])
+            expected_text = message.content if scenario not in (
+                "capture_finish_after_cancel", "cleanup_capture_cancel",
+            ) else "captured answer"
+            assert completed_capture["final_text"] == expected_text
+            expected_tools = [] if scenario in ("rounds", "final_only") else [{
+                "name": "fixture_tool", "callId": "call-1", "input": {"safe": True},
+            }]
+            assert completed_capture["tool_calls"] == expected_tools
+        if scenario in ("python_error", "cancel", "dsh_error"):
             assert [event.type for event in capture.observed] == [
-                "session", {"python_error": "text", "cancel": "text"}[scenario],
+                "session", {"python_error": "text", "cancel": "text"}.get(scenario, "error"),
+                *(["error"] if scenario == "dsh_error" else []),
             ]
+        if scenario in ("capture_finish_failure", "capture_finish_after_cancel", "secret_cleanup_failure"):
+            target = "synthetic capture finish failure" if "capture_finish" in scenario else "synthetic secret cleanup failure"
+            records = [
+                record for record in caplog.records
+                if target in record.getMessage() or target in str(record.exc_info)
+            ]
+            assert len(records) == 1, f"清理异常必须只由 Driver 记录一次: {target}"
         if scenario == "python_error":
-            assert finished["error"] == "synthetic stream failure"
+            assert completed_capture["error"] == "synthetic stream failure"
         elif scenario == "dsh_error":
-            assert finished["error"] == "synthetic dsh error\ndsh exited 1"
-            assert message.additional_kwargs["dsh_meta"]["dsh_error"] == finished["error"]
+            assert completed_capture["error"] == "synthetic dsh error\ndsh exited 1"
+            assert message.additional_kwargs["dsh_meta"]["dsh_error"] == completed_capture["error"]
 
     asyncio.run(exercise())
 
@@ -1246,7 +1595,7 @@ def test_runner_capture_finishes_once_for_each_outcome(driver_kind, scenario, tm
 @pytest.mark.parametrize("scenario", [
     "host", "render", "preload", "executor", "environment", "capture", "stream", "cancel",
     "stream_finish_cancel", "success_finish_cancel", "cleanup_capture_cancel", "revoke_failure",
-    "capture_finish_failure", "secret_cleanup_failure",
+    "capture_finish_failure", "capture_finish_after_cancel", "secret_cleanup_failure",
 ])
 async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
     isolated_driver_grant, tmp_path, monkeypatch, scenario, caplog,
@@ -1298,14 +1647,15 @@ async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
     # A legacy identity may be resumed without a second create-only operation.
     # Use the production mapping invariant rather than forging an outside cwd.
     session_cwd = generic._session_cwd(slug, "owned-thread")
-    generic._save_session_id(slug, "owned-thread", "session-" + str(uuid4()), session_cwd)
+    restored_session_id = "session-" + str(uuid4())
+    generic._save_session_id(slug, "owned-thread", restored_session_id, session_cwd)
 
     # The runner deliberately resolves this factory at execution time.
     from deeptutor.testlab_backend.config import database
     monkeypatch.setattr(database, "async_session_factory", async_session_factory)
 
     host_run = PreparedTestcaseHost(
-        session_id=f"session-{uuid4()}",
+        session_id=restored_session_id,
         assets=replace(assets, extra_patch_rows=[{"id": "testlab-domain-testcase"}]),
         environment={}, run_id=owned_run_id,
     )
@@ -1342,12 +1692,14 @@ async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
         classmethod(lambda _cls: setting),
     )
 
-    def preload(path, package_path=None, *, node_bin=None):
+    def preload(path, package_path=None, *, node_bin=None, enable_web_guard=False):
         observed_node_bins.append(node_bin)
         assert node_bin == setting.node_bin
         if scenario == "preload":
             raise RuntimeError("synthetic preload failure")
-        return install_testcase_preload(path, package_path, node_bin=node_bin)
+        return install_testcase_preload(
+            path, package_path, node_bin=node_bin, enable_web_guard=enable_web_guard,
+        )
 
     monkeypatch.setattr(host_integration, "install_testcase_preload", preload)
 
@@ -1363,7 +1715,10 @@ async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
             pass
 
         async def stream_chat(self, *_args, **_kwargs):
-            if scenario in ("revoke_failure", "capture_finish_failure", "secret_cleanup_failure"):
+            if scenario in (
+                "revoke_failure", "capture_finish_failure", "capture_finish_after_cancel",
+                "secret_cleanup_failure",
+            ):
                 yield dsh_executor.DshEvent(type="final", text="completed before recoverable cleanup failure")
                 return
             if scenario == "stream" or scenario == "stream_finish_cancel":
@@ -1401,14 +1756,12 @@ async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
         finished.append(kwargs)
         if "finish_cancel" in scenario:
             raise asyncio.CancelledError()
-        if scenario == "capture_finish_failure":
-            # Simulate the exact interval where finish has just failed and its
-            # dependent work releases the asyncio.shield() waiter. Keeping the
-            # cursor open lets that timing race deterministically reach the wait.
-            # External cancellation interrupts only the driver's shielded wait;
-            # the capture task itself then raises this deliberate exception.
-            invoke_task.cancel()
-            await asyncio.sleep(0)
+        if scenario in ("capture_finish_failure", "capture_finish_after_cancel"):
+            if scenario == "capture_finish_after_cancel":
+                # External cancellation interrupts only the driver's shielded
+                # wait; it never cancels this already-started capture task.
+                invoke_task.cancel()
+                await asyncio.sleep(0)
             raise RuntimeError("synthetic capture finish failure")
 
     monkeypatch.setattr(generic, "begin_dsh_capture", begin)
@@ -1464,10 +1817,21 @@ async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
         expected = asyncio.CancelledError if scenario == "cancel" else RuntimeError
         with pytest.raises(expected, match=None if expected is asyncio.CancelledError else "synthetic stream failure"):
             await invoke_task
-    elif scenario in ("success_finish_cancel", "cleanup_capture_cancel"):
-        with pytest.raises(asyncio.CancelledError):
-            await invoke()
-    elif scenario in ("revoke_failure", "capture_finish_failure", "secret_cleanup_failure"):
+    elif scenario in (
+        "success_finish_cancel", "cleanup_capture_cancel", "capture_finish_after_cancel",
+    ):
+        if scenario == "capture_finish_after_cancel":
+            with caplog.at_level("WARNING", logger=generic.__name__):
+                invoke_task = asyncio.create_task(invoke())
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(invoke_task, 5)
+        else:
+            with pytest.raises(asyncio.CancelledError):
+                await invoke()
+    elif scenario in (
+                "revoke_failure", "capture_finish_failure", "capture_finish_after_cancel",
+                "secret_cleanup_failure",
+            ):
         # Ordinary cleanup failures never replace the original stream result.
         with caplog.at_level("WARNING", logger=generic.__name__):
             if scenario == "capture_finish_failure":
@@ -1493,15 +1857,17 @@ async def test_testcase_driver_revokes_owned_grant_at_each_failure_stage(
     assert removed_secrets == [True]
     assert len(finished) == int(scenario in (
         "stream", "cancel", "stream_finish_cancel", "success_finish_cancel",
-        "revoke_failure", "cleanup_capture_cancel", "capture_finish_failure", "secret_cleanup_failure",
+        "revoke_failure", "cleanup_capture_cancel", "capture_finish_failure",
+        "capture_finish_after_cancel", "secret_cleanup_failure",
     ))
     if scenario != "host":
         assert len(revoke_tasks) == 1
     if scenario == "preload":
         assert observed_node_bins and all(node_bin == setting.node_bin for node_bin in observed_node_bins)
-    if scenario in ("capture_finish_failure", "secret_cleanup_failure"):
+    if scenario in ("capture_finish_failure", "capture_finish_after_cancel", "secret_cleanup_failure"):
         expected_failure = (
-            "synthetic capture finish failure" if scenario == "capture_finish_failure"
+            "synthetic capture finish failure"
+            if scenario in ("capture_finish_failure", "capture_finish_after_cancel")
             else "synthetic secret cleanup failure"
         )
         records = [
@@ -1798,3 +2164,53 @@ def test_isolated_live_two_turn_resume(tmp_path, monkeypatch):
     )
     # A non-zero exit or structured adoption error remains a failed assertion.
     asyncio.run(asyncio.wait_for(exercise(), timeout=240))
+
+def test_active_tool_call_is_not_cut_by_session_wall_clock(tmp_path, monkeypatch):
+    """PFR/Web 回归：长套件调用在自身 MCP 预算内时，整会话墙钟不得先杀。"""
+    async def exercise():
+        executor, process = _protocol_executor(
+            tmp_path, monkeypatch, [
+                (0, {"type": "status", "phase": "step_start", "turn": 12, "step": 7}),
+                (0, {"type": "tool_call", "tool": "mcp__testlab_biz__run_webtest_suite",
+                     "callId": "mcp__testlab_biz__run_webtest_suite:7"}),
+                # 结果在原始 0.05s 墙钟之后才返回：旧逻辑会在这里之前强杀。
+                (0.15, {"type": "tool_result", "callId": "mcp__testlab_biz__run_webtest_suite:7",
+                        "status": "completed", "result": {"success": True}}),
+                (0, {"type": "text", "text": "suite finished"}),
+                (0, {"type": "status", "phase": "step_end", "turn": 12, "step": 7}),
+                (0, {"type": "status", "phase": "turn_end", "turn": 12,
+                     "reason": {"kind": "completed"}}),
+                (0, {"type": "final", "text": "suite finished"}),
+            ], tool_timeout_ms=60_000, wall_timeout_s=0.05,
+            wall_finalization_grace_s=30, drain_timeout_s=0.02,
+        )
+        events = await _collect_protocol(executor, process=process)
+        assert not any(event.type == "error" for event in events), [
+            event.error for event in events]
+        assert events[-1].type == "final"
+        assert not process.kills
+        assert process.stdout.closed
+
+    asyncio.run(exercise())
+
+
+def test_wall_clock_still_bounds_session_after_tool_and_grace(tmp_path, monkeypatch):
+    """宽限不是无限放行：结果已消费、没有任何活跃调用后墙钟照常结案。"""
+    async def exercise():
+        executor, process = _protocol_executor(
+            tmp_path, monkeypatch, [
+                (0, {"type": "status", "phase": "step_start", "turn": 12, "step": 8}),
+                (0, {"type": "tool_call", "tool": "mcp__testlab_biz__run_webtest_suite",
+                     "callId": "mcp__testlab_biz__run_webtest_suite:8"}),
+                (0.05, {"type": "tool_result", "callId": "mcp__testlab_biz__run_webtest_suite:8",
+                        "status": "completed", "result": {"success": True}}),
+            ], tool_timeout_ms=20, wall_timeout_s=0.05,
+            wall_finalization_grace_s=0.05, silence_timeout_s=100,
+            model_step_timeout_s=100, drain_timeout_s=0.02,
+        )
+        events = await _collect_protocol(executor, process=process, eof=False)
+        assert events[-1].error.startswith("wall-timeout after 0.05s"), repr(events[-1].error)
+        assert process.kills
+        assert process.stdout.closed
+
+    asyncio.run(exercise())

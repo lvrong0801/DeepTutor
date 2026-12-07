@@ -45,7 +45,8 @@ def _report_file(run: Any, kind: str, project_identifier: str | None = None) -> 
     elif kind == "perftest":
         # 新父运行直接位于性能报告根；历史 Allure 路径仍从原位置读取。
         if (getattr(run, "config", None) or {}).get("scope") == "operation":
-            return candidate if (candidate := perf_report.report_file(project_identifier, run.identifier)).is_file() else None
+            candidate = perf_report.existing_report_file(run, project_identifier)
+            return candidate if candidate.is_file() else None
         return resolve_report_file(run.report_path, kind) if run.report_path else None
     else:
         if not run.report_path:
@@ -278,7 +279,8 @@ async def _perf_category_report(db, pid, since, project_identifier: str, run_lim
     run_rows = all_runs
 
     def _brief(run: PerfRun) -> dict[str, Any]:
-        has_perf_report = perf_report.report_file(project_identifier, run.identifier).exists()
+        # 没有历史 HTML 时，report 接口按本运行快照补建；无需预扫描做事后生成。
+        has_perf_report = run.status not in {"running", "pending"}
         m = run.metrics or {}
         return {
             "id": str(run.id),
@@ -305,7 +307,8 @@ async def _perf_category_report(db, pid, since, project_identifier: str, run_lim
         name = re.sub(r"\s*·\s*\d{2}-\d{2} \d{2}:\d{2}:\d{2}\s*$", "", first.name)
         if total > 1:
             name = f"{name} 等 {total} 个场景"
-        has_perf_report = any(c["has_perf_report"] for c in children)
+        # A partially active batch has no closed aggregate report yet.
+        has_perf_report = not any(r.status in {"running", "pending"} for r in runs)
         latest = max((r.created_at for r in runs if r.created_at), default=None)
         return {
             "id": f"group-{gid}",
@@ -346,7 +349,7 @@ async def _perf_category_report(db, pid, since, project_identifier: str, run_lim
                 "is_group": False,
                 "children": [],
                 **_operation_brief(r, r.config or {}, performance=True),
-                "has_report": _report_file(r, "perftest", project_identifier) is not None,
+                "has_report": brief["has_perf_report"] or _report_file(r, "perftest", project_identifier) is not None,
             }
         )
         run_stats.append(brief)
@@ -447,7 +450,9 @@ async def get_run_detail(
     report_file = _report_file(run, kind, project.identifier)
 
     if kind == "perftest":
-        has_report = report_file is not None
+        # 已结束的单运行/父运行由 report 接口从本运行保存的快照补建；
+        # 原始 HTML 和旧 Allure 仍按项目、运行编号校验归属。
+        has_report = report_file is not None or run.status not in {"running", "pending"}
         details = _operation_brief(run, run.config or {}, performance=True, kind=kind)
         return {
             "id": str(run.id),

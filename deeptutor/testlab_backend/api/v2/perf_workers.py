@@ -1,9 +1,10 @@
 """Pressure-host registry backed by the existing project-scoped SSH assets."""
 from __future__ import annotations
 
+import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -107,8 +108,8 @@ async def test_worker(project_identifier: str, worker_id: UUID,
                       current_user_id: CurrentUserIdDep, db: DbSessionDep):
     project = await _resolve_project(db, project_identifier)
     target = await resolve_worker(db, project, worker_id)
-    from deeptutor.testlab_backend.services.infra_exec import test_connection
-    result = await test_connection(target)
+    from deeptutor.testlab_backend.services import perf_ssh
+    result = await asyncio.wait_for(perf_ssh.test_worker_runtime(target), timeout=90)
     return {"worker": public_worker(target), **result}
 
 

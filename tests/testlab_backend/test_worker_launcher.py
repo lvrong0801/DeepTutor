@@ -12,6 +12,7 @@ import sys
 import pytest
 
 from scripts import testlab_stack as stack
+from deeptutor.runtime.standalone_runtime import SOURCE_BUILD_RECEIPT_NAME
 
 
 @pytest.fixture(autouse=True)
@@ -91,6 +92,9 @@ def make_web_build(tmp_path, dist_dir=".next-build"):
     static.mkdir(parents=True, exist_ok=True)
     (static / "client.js").write_text("// browser assets", encoding="utf-8")
     (root / "BUILD_ID").write_text("build-1", encoding="utf-8")
+    (root / SOURCE_BUILD_RECEIPT_NAME).write_text(
+        json.dumps({"fingerprint": "a" * 64}), encoding="utf-8",
+    )
     return server
 
 
@@ -209,7 +213,7 @@ def test_full_start_orders_backend_mcp_then_agents_and_web(monkeypatch):
     monkeypatch.setattr(stack, "health_ok", lambda service: service.port in healthy_ports)
     monkeypatch.setattr(stack, "read_pid", lambda _service: None)
     monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
-    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda: calls.append(("build_web", 3782)))
+    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda **_kwargs: calls.append(("build_web", 3782)))
     monkeypatch.setattr(stack, "ensure_mcps", lambda: calls.append(("mcp", True)) or True)
     monkeypatch.setattr(stack, "start_shared_chrome", lambda: healthy_ports.add(9222))
     monkeypatch.setattr(stack, "ensure_shared_chrome_cli", lambda: 0)
@@ -307,7 +311,7 @@ def test_fresh_frontend_build_failure_does_not_start_agents(monkeypatch, tmp_pat
     monkeypatch.setattr(stack, "health_ok", lambda service: service.port in healthy_ports)
     monkeypatch.setattr(stack, "read_pid", lambda _service: None)
     monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
-    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda: (_ for _ in ()).throw(SystemExit("npm failed")))
+    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda **_kwargs: (_ for _ in ()).throw(SystemExit("npm failed")))
     monkeypatch.setattr(stack, "spawn", lambda service: spawns.append(service.port) or 1)
     monkeypatch.setattr(stack, "ensure_mcps", lambda **_kwargs: pytest.fail("must not orchestrate MCP after build failure"))
     assert stack.cmd_start(start_args()) == 1
@@ -584,6 +588,36 @@ def test_status_only_filter_does_not_touch_other_services(monkeypatch):
     assert seen == [3782]
 
 
+def test_legacy_wrapper_contract_remains_anchored_in_targeted_regression():
+    """The tracked deletion predates this change; see the restoration test below."""
+    assert stack.requested_service_names(["2026", "2027,2028"]) == [
+        "2026", "2027", "2028",
+    ]
+
+
+def test_only_accepts_repeated_and_comma_separated_targets_without_unknowns():
+    args = stack.build_parser().parse_args([
+        "restart", "--only", "2026", "--only", "2027,langgraph_worker_2",
+    ])
+    services, explicit = stack.selected_services(args)
+    assert explicit == {"langgraph_2026", "langgraph_worker_1", "langgraph_worker_2"}
+    assert [service.key for service in services] == [
+        "backend_8200", "langgraph_2026", "langgraph_worker_1", "langgraph_worker_2",
+    ]
+    _, stopped = stack.selected_services(
+        start_args(action="stop", only="2026,2027,2028"), include_dependencies=False,
+    )
+    assert stopped == explicit
+
+
+@pytest.mark.parametrize("selector", ["2027,not-a-service", ", ,", "2027,,bad"])
+def test_unknown_or_empty_only_targets_fail_before_stop(monkeypatch, selector):
+    monkeypatch.setattr(stack, "read_pid", lambda _service: pytest.fail(
+        "an invalid selector must not read or stop any valid sibling",
+    ))
+    assert stack.cmd_stop(Namespace(web_mode="start", only=selector)) == 2
+
+
 def test_default_windows_start_stays_with_the_original_orchestrator(monkeypatch):
     monkeypatch.setattr(stack, "IS_WINDOWS", True)
     monkeypatch.setattr(stack, "cmd_start", lambda _args: 8)
@@ -687,6 +721,18 @@ def test_recordless_worker_adopts_only_listener_exact_command_and_health(monkeyp
     monkeypatch.setattr(stack, "write_pid", Mock(side_effect=AssertionError("must not write identity")))
     with pytest.raises(RuntimeError, match="实时命令不匹配"):
         stack.verify_legacy_process(service)
+
+
+def test_recordless_legacy_listener_cannot_silently_skip_rotation(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "langgraph_2026")
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "read_pid_record", lambda _service: None)
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: 27576)
+    monkeypatch.setattr(stack, "shared_browser_process_query", lambda _pid: SimpleNamespace(
+        error=None, facts=None,
+    ))
+    with pytest.raises(RuntimeError, match="不能将健康端口误报为已重启的新代码"):
+        stack.verify_legacy_process(svc)
 
 
 def test_stopped_chrome_does_not_block_full_restart_preflight(monkeypatch):
@@ -849,7 +895,7 @@ def test_api_restart_does_not_spawn_filtered_dependencies(monkeypatch):
     assert calls == []
 
 
-def test_worker_start_preserves_explicit_stop_scope(monkeypatch):
+def test_worker_stop_scope_uses_canonical_key_not_dependency_names(monkeypatch):
     calls = {}
     def record_stop(_args):
         calls["stop"] = _args.only
@@ -865,7 +911,7 @@ def test_worker_start_preserves_explicit_stop_scope(monkeypatch):
     monkeypatch.setattr(stack, "cmd_start", record_start)
     monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
     assert stack.cmd_restart(start_args(action="restart", only="2027")) == 0
-    assert calls == {"stop": "2027", "start": "2027"}
+    assert calls == {"stop": ["langgraph_worker_1"], "start": "2027"}
 
 
 def test_partial_start_does_not_continue_after_dependency_failure(monkeypatch):
@@ -893,6 +939,41 @@ def test_child_env_and_frontend_public_settings_follow_repo_root(monkeypatch, tm
     assert str(tmp_path / "data" / "tmp") == env["TEMP"]
 
 
+def test_multi_target_restart_stops_only_explicit_keys_not_restored_dependencies(monkeypatch):
+    calls = []
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
+    monkeypatch.setattr(stack, "cmd_stop", lambda args: calls.append(("stop", args.only)) or 0)
+    monkeypatch.setattr(stack, "cmd_start", lambda args: calls.append(("start", args.only)) or 0)
+    monkeypatch.setattr(stack.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(stack, "health_ok", lambda _service: True)
+    assert stack.cmd_restart(start_args(
+        action="restart", only=["2026", "2027,langgraph_worker_2"], mcp=False,
+    )) == 0
+    assert calls == [
+        ("stop", ["langgraph_2026", "langgraph_worker_1", "langgraph_worker_2"]),
+        ("start", ["2026", "2027,langgraph_worker_2"]),
+    ]
+
+
+def test_scoped_foreground_host_never_observes_healthy_siblings(monkeypatch):
+    backend = next(service for service in stack.build_services() if service.key == "backend_8200")
+    worker = next(service for service in stack.build_services() if service.key == "langgraph_worker_1")
+    monkeypatch.setattr(stack, "health_ok", lambda service: service.port == 8200)
+    monkeypatch.setattr(stack, "read_pid", lambda _service: None)
+    monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
+    monkeypatch.setattr(stack, "health_ok", lambda service: service.port in {8200, 2026})
+    monkeypatch.setattr(stack, "spawn", lambda _service, **_kwargs: 2200)
+    monkeypatch.setattr(stack, "wait_healthy", lambda *_args: True)
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(stack, "pid_matches_service", lambda *_args: True)
+    with patch.object(stack, "follow", return_value=0) as follow:
+        assert stack.cmd_start(start_args(only="2027", foreground=True, mcp=False)) == 0
+    followed_services, owned = follow.call_args.args
+    assert [service.key for service in followed_services] == ["langgraph_worker_1"]
+    assert [(service.key, pid) for service, pid in owned] == [("langgraph_worker_1", 2200)]
+    assert backend.key == "backend_8200" and worker.key == "langgraph_worker_1"
+
+
 def test_partial_restart_never_stops_shared_chrome(monkeypatch):
     checked = []
 
@@ -906,7 +987,7 @@ def test_partial_restart_never_stops_shared_chrome(monkeypatch):
     monkeypatch.setattr(stack, "health_ok", lambda _service: False)
     monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
     assert stack.cmd_restart(start_args(action="restart", only="2027", mcp=False)) == 0
-    assert checked == [("2027", "stop")]
+    assert checked == [(["langgraph_worker_1"], "stop")]
 
 
 def test_foreground_restart_requires_explicit_opt_in(monkeypatch):
