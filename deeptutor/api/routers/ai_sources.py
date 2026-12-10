@@ -29,7 +29,7 @@ async def parse_assistant_source(
     ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     try:
         parsed = await extract_text_from_upload(
-            filename, raw, pdf_mode="vision" if ext == ".pdf" else "text",
+            filename, raw, pdf_mode="auto" if ext == ".pdf" else "text",
         )
         return await _store().put(
             module_id=module_id, project_id=project_id.strip(),

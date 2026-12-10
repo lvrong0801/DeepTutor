@@ -29,6 +29,13 @@ API_BASE = "http://127.0.0.1:8200/api/v2"
 WEBTEST_ROOT = ROOT / "backend" / "workspace" / "webtest"
 MODEL = "Kimi-K3"
 SOCKET_FACTORY = socket.socket
+
+
+def _cdp_port() -> int:
+    """The platform CDP port is a single source; never hardcode a project port."""
+    from deeptutor.testlab_backend.agents.web_mcp.shared_browser import cdp_endpoint
+
+    return int(urllib.parse.urlparse(cdp_endpoint()).port)
 OWNER = ROOT / "data" / "web_browser"
 CAPTURE_ROOT = ROOT / "data" / "dsh_runtime"
 ADMIN_SUB_FUNCTION_ID = "2f1879e4-87fd-4cf5-b1ef-fd12550df789"
@@ -113,7 +120,7 @@ def initial_chrome_observation() -> dict | None:
     except RuntimeError as error:
         with SOCKET_FACTORY() as sock:
             sock.settimeout(1)
-            listening = sock.connect_ex(("127.0.0.1", 9222)) == 0
+            listening = sock.connect_ex(("127.0.0.1", _cdp_port())) == 0
         if listening:
             # Do not launch or adopt a browser when CDP has an unknown owner.
             raise
@@ -249,7 +256,7 @@ def verified_browser_or_stale() -> dict | None:
     except RuntimeError as error:
         with SOCKET_FACTORY() as sock:
             sock.settimeout(1)
-            if sock.connect_ex(("127.0.0.1", 9222)) == 0:
+            if sock.connect_ex(("127.0.0.1", _cdp_port())) == 0:
                 raise RuntimeError("unverified browser remains on CDP") from error
         print("VERIFIED_CHROME_ABSENT", str(error), flush=True)
         return None
@@ -412,7 +419,7 @@ def verify_browser_contract(safe: dict, captured: list[dict], initial: dict | No
     # A pre-existing verified browser must remain. A cold-start owned Chrome
     # must be gone, including its CDP listener, before reporting a pass.
     assert safe["owner_exists_after"] == (initial is not None), safe
-    assert safe["cdp_9222_after"] != 0 if initial is None else safe["cdp_9222_after"] == 0, safe
+    assert safe["cdp_port_after"] != 0 if initial is None else safe["cdp_port_after"] == 0, safe
     return results
 
 
@@ -868,7 +875,8 @@ def run(mode: str) -> None:
     })
     with SOCKET_FACTORY() as sock:
         sock.settimeout(1)
-        safe["cdp_9222_after"] = sock.connect_ex(("127.0.0.1", 9222))
+        safe["cdp_port"] = _cdp_port()
+        safe["cdp_port_after"] = sock.connect_ex(("127.0.0.1", safe["cdp_port"]))
     safe["evidence_collection"].append("browser_cleanup")
     persist_acceptance(safe, mode, [])
     print("ACCEPTANCE_RESULT", json.dumps(redacted(safe), ensure_ascii=False)[:40000], flush=True)
@@ -885,7 +893,7 @@ def run(mode: str) -> None:
             assert not safe["lazy_launch_verified"], safe
             assert not safe["owner_changed_observed"], safe
             assert safe["owner_exists_after"] == (initial is not None), safe
-            assert safe["cdp_9222_after"] != 0 if initial is None else safe["cdp_9222_after"] == 0, safe
+            assert safe["cdp_port_after"] != 0 if initial is None else safe["cdp_port_after"] == 0, safe
         elif mode == "admin_scenario":
             # Record the actual business tool evidence; the verifier below ties it
             # to current persisted artifacts and run results rather than AI prose.

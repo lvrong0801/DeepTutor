@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 import os
 import subprocess
@@ -11,6 +12,7 @@ import sys
 import pytest
 
 from scripts import testlab_stack as stack
+from deeptutor.runtime.standalone_runtime import SOURCE_BUILD_RECEIPT_NAME
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +24,33 @@ def isolate_stack_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(stack, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(stack, "shared_chrome_enabled", lambda: False)
     monkeypatch.setattr(stack, "ensure_shared_chrome_cli", lambda: 0)
+
+
+def test_browser_login_without_id_uses_project_env_without_touching_browser(monkeypatch):
+    """The setup CLI accepts the workstation's plain ``python`` launcher."""
+    monkeypatch.setenv("DEEPTUTOR_TESTLAB_BROWSER_LOGIN_ENV", "1")
+    with (
+        patch.object(stack, "ensure_shared_chrome_cli") as browser,
+        patch.object(stack, "register_browserskill_instance") as register,
+    ):
+        assert stack.main(["browser-login"]) == 2
+    browser.assert_not_called()
+    register.assert_not_called()
+
+
+def test_browser_login_reexecutes_project_dependencies_once():
+    """Prove the advertised plain Python command enters the existing venv."""
+    result = subprocess.run(
+        [sys.executable, str(Path(stack.__file__).resolve()), "browser-login"],
+        cwd=stack.REPO_ROOT,
+        env=dict(os.environ, PYTHONPATH=""),
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=30, check=False,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "--browser 必填" in result.stdout
+    assert "Traceback" not in result.stdout + result.stderr
+    assert "No module named 'fastapi'" not in result.stdout + result.stderr
 
 
 def test_entry_import_and_status_do_not_require_rich(tmp_path):
@@ -40,6 +69,7 @@ import sys
 sys.modules[spec.name] = module
 spec.loader.exec_module(module)
 module.build_services = lambda _mode: []
+module.shared_chrome_enabled = lambda: False
 module.mcp_api = lambda *_args, **_kwargs: {'items': []}
 assert module.main(['status']) == 0
 print('IMPORT_AND_STATUS_OK')
@@ -62,6 +92,9 @@ def make_web_build(tmp_path, dist_dir=".next-build"):
     static.mkdir(parents=True, exist_ok=True)
     (static / "client.js").write_text("// browser assets", encoding="utf-8")
     (root / "BUILD_ID").write_text("build-1", encoding="utf-8")
+    (root / SOURCE_BUILD_RECEIPT_NAME).write_text(
+        json.dumps({"fingerprint": "a" * 64}), encoding="utf-8",
+    )
     return server
 
 
@@ -180,7 +213,7 @@ def test_full_start_orders_backend_mcp_then_agents_and_web(monkeypatch):
     monkeypatch.setattr(stack, "health_ok", lambda service: service.port in healthy_ports)
     monkeypatch.setattr(stack, "read_pid", lambda _service: None)
     monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
-    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda: calls.append(("build_web", 3782)))
+    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda **_kwargs: calls.append(("build_web", 3782)))
     monkeypatch.setattr(stack, "ensure_mcps", lambda: calls.append(("mcp", True)) or True)
     monkeypatch.setattr(stack, "start_shared_chrome", lambda: healthy_ports.add(9222))
     monkeypatch.setattr(stack, "ensure_shared_chrome_cli", lambda: 0)
@@ -195,7 +228,7 @@ def test_full_start_orders_backend_mcp_then_agents_and_web(monkeypatch):
 
     monkeypatch.setattr(stack, "spawn", spawn)
     monkeypatch.setattr(stack, "wait_healthy", ready)
-    monkeypatch.setattr(stack, "follow", lambda _services: 0)
+    monkeypatch.setattr(stack, "follow", lambda _services, _launched: 0)
     assert stack.cmd_start(start_args()) == 0
     milestones = [entry for entry in calls if entry[0] in {"spawn", "build_web", "mcp"}]
     assert milestones == [
@@ -278,7 +311,7 @@ def test_fresh_frontend_build_failure_does_not_start_agents(monkeypatch, tmp_pat
     monkeypatch.setattr(stack, "health_ok", lambda service: service.port in healthy_ports)
     monkeypatch.setattr(stack, "read_pid", lambda _service: None)
     monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
-    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda: (_ for _ in ()).throw(SystemExit("npm failed")))
+    monkeypatch.setattr(stack, "_prepare_web_runtime", lambda **_kwargs: (_ for _ in ()).throw(SystemExit("npm failed")))
     monkeypatch.setattr(stack, "spawn", lambda service: spawns.append(service.port) or 1)
     monkeypatch.setattr(stack, "ensure_mcps", lambda **_kwargs: pytest.fail("must not orchestrate MCP after build failure"))
     assert stack.cmd_start(start_args()) == 1
@@ -417,11 +450,33 @@ def service(tmp_path):
     )
 
 
+def test_launcher_pid_record_binds_creation_time_and_refuses_reuse(monkeypatch, tmp_path):
+    svc = next(s for s in stack.build_services() if s.key == "backend_8200")
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "shared_browser_facts", lambda pid: {
+        "pid": pid, "created_at": 1795058378.223,
+    })
+    stack.write_pid(svc, 9692, facts={"pid": 9692, "created_at": 1795058378.223})
+    assert json.loads(svc.pid_file.read_text(encoding="utf-8"))["created_at"] == 1795058378.223
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
+    assert stack.pid_matches_service(svc, 9692) is True
+    monkeypatch.setattr(stack, "shared_browser_facts", lambda pid: {
+        "pid": pid, "created_at": 1795059999.0,
+    })
+    assert stack.pid_matches_service(svc, 9692) is False
+
+
 def test_worker_pid_must_match_identity_and_port(monkeypatch, tmp_path):
     svc = service(tmp_path)
     monkeypatch.setattr(stack.os, "name", "nt")
+    monkeypatch.setattr(stack, "IS_WINDOWS", False)
+    monkeypatch.setattr(stack, "shared_browser_facts", lambda pid: {"created_at": 1})
     monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
     monkeypatch.setattr(stack, "process_command", lambda _pid: "python.exe another.py 9999")
+    assert stack.pid_matches_service(svc, 777) is False
+    monkeypatch.setattr(stack, "process_command", lambda _pid: (
+        "D:/repo/.venv/Scripts/python.exe scripts/start_langgraph_worker.py 2027 extra"
+    ))
     assert stack.pid_matches_service(svc, 777) is False
 
     monkeypatch.setattr(stack, "process_command", lambda _pid: "")
@@ -434,32 +489,44 @@ def test_worker_pid_must_match_identity_and_port(monkeypatch, tmp_path):
     assert stack.pid_matches_service(svc, 777) is True
 
 
-def test_worker_foreground_never_escapes_job_and_cleans_own_record(tmp_path):
+def test_worker_foreground_never_escapes_job_and_cleans_own_record(tmp_path, monkeypatch):
     svc = service(tmp_path)
     proc = Mock(pid=1001, returncode=0)
     proc.wait.return_value = 0
+    observed = {}
+    real_spawn = stack.subprocess.Popen
+    def foreground_only_spawn(command, **kwargs):
+        if command == svc.command:
+            observed.update(kwargs)
+            return proc
+        return real_spawn(command, **kwargs)
+    monkeypatch.setattr(stack.subprocess, "Popen", foreground_only_spawn)
+    facts = {"pid": proc.pid, "created_at": 1}
     with patch.object(stack, "LOG_DIR", tmp_path / "logs"), patch.object(
         stack, "RUN_DIR", tmp_path / "pids"
-    ), patch.object(stack.subprocess, "Popen", return_value=proc) as spawn, patch.object(
-        stack, "terminate"
-    ) as terminate:
+    ), patch.object(stack, "shared_browser_process_query", return_value=SimpleNamespace(
+        error=None, facts=facts,
+    )), patch.object(stack, "terminate") as terminate:
         assert stack.start_queue_worker(svc) == 0
-    assert spawn.call_args.kwargs.get("creationflags", 0) == 0
-    assert spawn.call_args.kwargs.get("start_new_session", False) is False
+    assert observed.get("creationflags", 0) == 0
+    assert observed.get("start_new_session", False) is False
     assert proc.wait.call_count == 1
     assert terminate.call_count == 0
     assert not (tmp_path / "pids" / svc.pid_file.name).exists()
 
 
-def test_worker_foreground_interrupt_terminates_only_owned_pid(tmp_path):
+def test_worker_foreground_interrupt_terminates_only_owned_pid(tmp_path, monkeypatch):
     svc = service(tmp_path)
     proc = Mock(pid=1001, returncode=1)
     proc.wait.side_effect = KeyboardInterrupt()
+    real_spawn = stack.subprocess.Popen
+    monkeypatch.setattr(stack.subprocess, "Popen",
+        lambda command, **kwargs: proc if command == svc.command else real_spawn(command, **kwargs))
     with patch.object(stack, "LOG_DIR", tmp_path / "logs"), patch.object(
         stack, "RUN_DIR", tmp_path / "pids"
-    ), patch.object(stack.subprocess, "Popen", return_value=proc), patch.object(
-        stack, "terminate", return_value=True
-    ) as terminate:
+    ), patch.object(stack, "shared_browser_process_query", return_value=SimpleNamespace(
+        error=None, facts={"pid": proc.pid, "created_at": 1},
+    )), patch.object(stack, "terminate", return_value=True) as terminate:
         assert stack.start_queue_worker(svc) == 0
     terminate.assert_called_once_with(svc, 1001)
     assert not (tmp_path / "pids" / svc.pid_file.name).exists()
@@ -521,6 +588,212 @@ def test_status_only_filter_does_not_touch_other_services(monkeypatch):
     assert seen == [3782]
 
 
+def test_legacy_wrapper_contract_remains_anchored_in_targeted_regression():
+    """The tracked deletion predates this change; see the restoration test below."""
+    assert stack.requested_service_names(["2026", "2027,2028"]) == [
+        "2026", "2027", "2028",
+    ]
+
+
+def test_only_accepts_repeated_and_comma_separated_targets_without_unknowns():
+    args = stack.build_parser().parse_args([
+        "restart", "--only", "2026", "--only", "2027,langgraph_worker_2",
+    ])
+    services, explicit = stack.selected_services(args)
+    assert explicit == {"langgraph_2026", "langgraph_worker_1", "langgraph_worker_2"}
+    assert [service.key for service in services] == [
+        "backend_8200", "langgraph_2026", "langgraph_worker_1", "langgraph_worker_2",
+    ]
+    _, stopped = stack.selected_services(
+        start_args(action="stop", only="2026,2027,2028"), include_dependencies=False,
+    )
+    assert stopped == explicit
+
+
+@pytest.mark.parametrize("selector", ["2027,not-a-service", ", ,", "2027,,bad"])
+def test_unknown_or_empty_only_targets_fail_before_stop(monkeypatch, selector):
+    monkeypatch.setattr(stack, "read_pid", lambda _service: pytest.fail(
+        "an invalid selector must not read or stop any valid sibling",
+    ))
+    assert stack.cmd_stop(Namespace(web_mode="start", only=selector)) == 2
+
+
+def test_default_windows_start_stays_with_the_original_orchestrator(monkeypatch):
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "cmd_start", lambda _args: 8)
+    assert stack.main(["start", "--only", "2027"]) == 8
+    assert stack.main(["start", "--foreground"]) == 8
+
+
+def test_chrome_lock_is_scoped_to_chrome_lifecycle(monkeypatch):
+    """One start verifies once, without holding Chrome's lock for foreground workers."""
+    selected = Namespace(action="stop", only="2027", web_mode="start", mcp=False)
+    monkeypatch.setattr(stack, "chrome_ownership_lock", lambda: pytest.fail(
+        "Worker-only stop must not wait for a foreground Chrome mutex"
+    ))
+    monkeypatch.setattr(stack, "chrome_ownership_release", lambda: None)
+    monkeypatch.setattr(stack, "cmd_stop_unlocked", lambda args: 0)
+    assert stack.cmd_stop(selected) == 0
+
+    calls = []
+    monkeypatch.setattr(stack, "chrome_ownership_lock", lambda: calls.append("lock"))
+    monkeypatch.setattr(stack, "selected_services", lambda _args: ([
+        stack.Service("shared_chrome", "test Chrome", 9222, "/json/version")
+    ], {"shared_chrome"}))
+    monkeypatch.setattr(stack, "chrome_ownership_release", lambda: calls.append("release"))
+    monkeypatch.setattr(stack, "shared_chrome_enabled", lambda: True)
+    monkeypatch.setattr(stack, "start_shared_chrome", lambda: calls.append("verify") or 901)
+    monkeypatch.setattr(stack, "ensure_shared_chrome_cli", lambda: calls.append("verify") or 901)
+    monkeypatch.setattr(stack, "health_ok", lambda _service: True)
+    with patch.object(stack, "follow", return_value=0):
+        assert stack.cmd_start(start_args(foreground=True, only="shared_chrome")) == 0
+    assert calls == ["verify"]
+
+
+def test_ordinary_start_does_not_reuse_legacy_langgraph_as_new_code(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "langgraph_2026")
+    monkeypatch.setattr(stack, "health_ok", lambda _service: True)
+    monkeypatch.setattr(stack, "ensure_mcps", lambda: True)
+    spawn = Mock()
+    monkeypatch.setattr(stack, "spawn", spawn)
+    monkeypatch.setattr(stack, "read_pid", lambda service: (_ for _ in ()).throw(
+        RuntimeError("旧代需要核验")
+    ) if service.key == svc.key else None)
+    assert stack.cmd_start(start_args(action="start", only="2026")) == 1
+    stack.spawn.assert_not_called()
+
+
+def test_legacy_verification_requires_matching_command_listener_and_snapshot(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "langgraph_worker_1")
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "write_pid", Mock())
+    monkeypatch.setattr(stack, "read_pid", lambda _service: 777)
+    def legacy_record(_service):
+        return {"pid": 777, "port": 2027, "cmd": svc.command}
+    monkeypatch.setattr(stack, "read_pid_record", legacy_record)
+    with (
+        patch.object(stack, "shared_browser_process_query", return_value=SimpleNamespace(
+            error=None, facts={"pid": 777, "created_at": 11, "command_line": subprocess.list2cmdline(svc.command)},
+        )),
+        patch.object(stack, "listening_pid", return_value=778),
+        patch.object(stack, "health_ok", return_value=True),
+    ):
+        with pytest.raises(RuntimeError, match="不同"):
+            stack.verify_legacy_process(svc)
+        stack.write_pid.assert_not_called()
+    with (
+        patch.object(stack, "listening_pid", return_value=777),
+        patch.object(stack, "shared_browser_process_query", return_value=SimpleNamespace(
+            error=None, facts={"pid": 777, "created_at": 11, "command_line": subprocess.list2cmdline(svc.command)},
+        )),
+        patch.object(stack, "health_ok", return_value=True),
+    ):
+        assert stack.verify_legacy_process(svc) == 777
+        stack.write_pid.assert_called_once()
+
+
+def test_recordless_worker_adopts_only_listener_exact_command_and_health(monkeypatch):
+    service = stack.Service(
+        "langgraph_worker_1", "lg-worker :2027", 2027, "/ok",
+        command=["python", "scripts/start_langgraph_worker.py", "2027"],
+    )
+    facts = {
+        "pid": 31088, "created_at": 99.0,
+        "command_line": stack.subprocess.list2cmdline(service.command),
+    }
+    saved = None
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: 31088)
+    monkeypatch.setattr(stack, "shared_browser_process_query", lambda _pid: SimpleNamespace(error=None, facts=facts))
+    monkeypatch.setattr(stack, "health_ok", lambda _service: True)
+    monkeypatch.setattr(stack, "read_pid_record", lambda _service: saved)
+    monkeypatch.setattr(stack, "read_pid", lambda _service: 31088 if saved else None)
+
+    def record(service, pid, **kwargs):
+        nonlocal saved
+        saved = {"pid": pid, "created_at": kwargs["facts"]["created_at"]}
+    monkeypatch.setattr(stack, "write_pid", record)
+
+    assert stack.verify_legacy_process(service) == 31088
+    assert saved["pid"] == 31088
+    saved = None
+    facts["command_line"] = "different-service"
+    monkeypatch.setattr(stack, "write_pid", Mock(side_effect=AssertionError("must not write identity")))
+    with pytest.raises(RuntimeError, match="实时命令不匹配"):
+        stack.verify_legacy_process(service)
+
+
+def test_recordless_legacy_listener_cannot_silently_skip_rotation(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "langgraph_2026")
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "read_pid_record", lambda _service: None)
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: 27576)
+    monkeypatch.setattr(stack, "shared_browser_process_query", lambda _pid: SimpleNamespace(
+        error=None, facts=None,
+    ))
+    with pytest.raises(RuntimeError, match="不能将健康端口误报为已重启的新代码"):
+        stack.verify_legacy_process(svc)
+
+
+def test_stopped_chrome_does_not_block_full_restart_preflight(monkeypatch):
+    """A browser with no PID record has no legacy generation to upgrade."""
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "read_pid_record", lambda _service: None)
+    service = stack.Service("shared_chrome", "test Chrome", 9222, "/json/version")
+    monkeypatch.setattr(stack, "shared_browser_process_query", Mock(
+        side_effect=AssertionError("stopped Chrome must not be queried as a legacy service"),
+    ))
+    assert stack.verify_legacy_process(service) is None
+
+
+def test_legacy_chrome_record_still_requires_manual_verification(monkeypatch):
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    monkeypatch.setattr(stack, "read_pid_record", lambda _service: {
+        "pid": 34136, "port": 9222, "cmd": [],
+    })
+    service = stack.Service("shared_chrome", "test Chrome", 9222, "/json/version")
+    with pytest.raises(RuntimeError, match="不支持旧代自动接管"):
+        stack.verify_legacy_process(service)
+
+
+def test_listener_lookup_supports_all_local_hosts_and_rejects_ambiguous_owner(monkeypatch):
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
+    run = Mock()
+    monkeypatch.setattr(stack.subprocess, "run", run)
+    run.return_value = SimpleNamespace(returncode=0, stdout=b"9692\r\n")
+    assert stack.listening_pid(8200) == 9692
+    script = run.call_args.kwargs["input"].decode("utf-8")
+    assert "'0.0.0.0'" in script
+    for port in (8200, 3782, 2026, 2027, 2028, 9222):
+        assert stack.listening_pid(port) == 9692
+    run.return_value = SimpleNamespace(returncode=0, stdout=b"")
+    assert stack.listening_pid(8200) is None
+
+
+def test_legacy_restart_verifies_before_stop_and_never_claims_code_reload(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "langgraph_worker_1")
+    calls = []
+    monkeypatch.setattr(stack, "health_ok", lambda _service: False)
+    monkeypatch.setattr(stack, "verify_legacy_process", lambda service: calls.append(service.key) or 777)
+    monkeypatch.setattr(stack, "cmd_stop", lambda _args: calls.append("stop") or 0)
+    monkeypatch.setattr(stack, "cmd_start", lambda _args: calls.append("start") or 0)
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
+    assert stack.cmd_restart(start_args(action="restart", only="2027", mcp=False)) == 0
+    assert calls == [svc.key, "stop", "start"]
+
+
+def test_exited_child_only_clears_its_own_foreground_generation(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "backend_8200")
+    alive = iter([True, False])
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: next(alive, False))
+    monkeypatch.setattr(stack, "time", SimpleNamespace(sleep=lambda _seconds: None))
+    monkeypatch.setattr(stack, "clear_pid", Mock())
+    with patch.object(stack, "terminate") as terminate:
+        assert stack.follow([svc], [(svc, 7412)]) == 1
+    terminate.assert_not_called()
+    stack.clear_pid.assert_called_once_with(svc, expected_pid=7412)
+
+
 def test_stop_preserves_unresolved_pid_and_starts_nothing_after_failure(monkeypatch):
     monkeypatch.setattr(stack, "read_pid", lambda _service: (_ for _ in ()).throw(RuntimeError("identity unavailable")))
     assert stack.cmd_stop(Namespace(web_mode="start", only="2027")) == 1
@@ -562,6 +835,34 @@ def test_legacy_restart_entry_delegates_to_shared_orchestrator():
         assert legacy.main(["destroy"]) == 2
 
 
+def test_chrome_first_registration_does_not_inherit_stale_owner_timestamp(monkeypatch):
+    from types import SimpleNamespace
+
+    facts = {
+        "pid": 4821, "executable_path": "C:/Program Files/Google/Chrome/chrome.exe",
+        "command_line": "--remote-debugging-port=9222", "created_at": 200.0,
+    }
+    proc = SimpleNamespace(pid=4821, poll=lambda: None)
+    monkeypatch.setattr(stack, "shared_browser_process_query", lambda pid: SimpleNamespace(error=None, facts=facts))
+    calls = []
+    monkeypatch.setattr(
+        stack, "browser_process_matches",
+        lambda _pid, **kwargs: calls.append(kwargs) or True,
+    )
+    import argparse
+    monkeypatch.setattr(stack, "Service", argparse.Namespace)
+    monkeypatch.setattr(stack, "probe_cdp", lambda: {"browser": "Chrome"})
+    stack.wait_chrome_ready(SimpleNamespace(startup_timeout=1.0), proc, timeout=1.0)
+    assert calls == [{"owner": facts, "facts": facts}]
+    from deeptutor.testlab_backend.agents.web_mcp.shared_browser import browser_process_matches
+    import deeptutor.testlab_backend.agents.web_mcp.shared_browser as browser
+    monkeypatch.setattr(browser, "managed_browser_identity", lambda: {"pid": 16820, "created_at": 100.0})
+    monkeypatch.setattr(browser, "profile_dir", lambda: Path("D:/profile"))
+    monkeypatch.setattr(browser, "cdp_endpoint", lambda: "http://127.0.0.1:9222")
+    facts["command_line"] = "--remote-debugging-port=9222 --user-data-dir=D:/profile"
+    assert browser_process_matches(4821, facts=facts) is False
+
+
 def test_terminate_refuses_stale_pid(tmp_path):
     svc = service(tmp_path)
     with patch.object(stack, "pid_matches_service", return_value=None):
@@ -583,6 +884,7 @@ def test_worker_start_restores_missing_api_and_checks_mcp_before_worker(monkeypa
 
 
 def test_api_restart_does_not_spawn_filtered_dependencies(monkeypatch):
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
     calls = []
     monkeypatch.setattr(stack, "cmd_stop", lambda _args: 0)
     monkeypatch.setattr(stack, "cmd_start", lambda _args: 0)
@@ -593,7 +895,7 @@ def test_api_restart_does_not_spawn_filtered_dependencies(monkeypatch):
     assert calls == []
 
 
-def test_worker_start_preserves_explicit_stop_scope(monkeypatch):
+def test_worker_stop_scope_uses_canonical_key_not_dependency_names(monkeypatch):
     calls = {}
     def record_stop(_args):
         calls["stop"] = _args.only
@@ -607,8 +909,9 @@ def test_worker_start_preserves_explicit_stop_scope(monkeypatch):
     monkeypatch.setattr(stack.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(stack, "health_ok", lambda _service: False)
     monkeypatch.setattr(stack, "cmd_start", record_start)
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
     assert stack.cmd_restart(start_args(action="restart", only="2027")) == 0
-    assert calls == {"stop": "2027", "start": "2027"}
+    assert calls == {"stop": ["langgraph_worker_1"], "start": "2027"}
 
 
 def test_partial_start_does_not_continue_after_dependency_failure(monkeypatch):
@@ -636,6 +939,103 @@ def test_child_env_and_frontend_public_settings_follow_repo_root(monkeypatch, tm
     assert str(tmp_path / "data" / "tmp") == env["TEMP"]
 
 
+def test_multi_target_restart_stops_only_explicit_keys_not_restored_dependencies(monkeypatch):
+    calls = []
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
+    monkeypatch.setattr(stack, "cmd_stop", lambda args: calls.append(("stop", args.only)) or 0)
+    monkeypatch.setattr(stack, "cmd_start", lambda args: calls.append(("start", args.only)) or 0)
+    monkeypatch.setattr(stack.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(stack, "health_ok", lambda _service: True)
+    assert stack.cmd_restart(start_args(
+        action="restart", only=["2026", "2027,langgraph_worker_2"], mcp=False,
+    )) == 0
+    assert calls == [
+        ("stop", ["langgraph_2026", "langgraph_worker_1", "langgraph_worker_2"]),
+        ("start", ["2026", "2027,langgraph_worker_2"]),
+    ]
+
+
+def test_scoped_foreground_host_never_observes_healthy_siblings(monkeypatch):
+    backend = next(service for service in stack.build_services() if service.key == "backend_8200")
+    worker = next(service for service in stack.build_services() if service.key == "langgraph_worker_1")
+    monkeypatch.setattr(stack, "health_ok", lambda service: service.port == 8200)
+    monkeypatch.setattr(stack, "read_pid", lambda _service: None)
+    monkeypatch.setattr(stack, "port_in_use", lambda _port: False)
+    monkeypatch.setattr(stack, "health_ok", lambda service: service.port in {8200, 2026})
+    monkeypatch.setattr(stack, "spawn", lambda _service, **_kwargs: 2200)
+    monkeypatch.setattr(stack, "wait_healthy", lambda *_args: True)
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(stack, "pid_matches_service", lambda *_args: True)
+    with patch.object(stack, "follow", return_value=0) as follow:
+        assert stack.cmd_start(start_args(only="2027", foreground=True, mcp=False)) == 0
+    followed_services, owned = follow.call_args.args
+    assert [service.key for service in followed_services] == ["langgraph_worker_1"]
+    assert [(service.key, pid) for service, pid in owned] == [("langgraph_worker_1", 2200)]
+    assert backend.key == "backend_8200" and worker.key == "langgraph_worker_1"
+
+
+def test_partial_restart_never_stops_shared_chrome(monkeypatch):
+    checked = []
+
+    def record_stop(args):
+        checked.append((args.only, args.action))
+        return 0
+
+    monkeypatch.setattr(stack, "cmd_stop", record_stop)
+    monkeypatch.setattr(stack, "cmd_start", lambda _args: 0)
+    monkeypatch.setattr(stack.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(stack, "health_ok", lambda _service: False)
+    monkeypatch.setattr(stack, "listening_pid", lambda _port: None)
+    assert stack.cmd_restart(start_args(action="restart", only="2027", mcp=False)) == 0
+    assert checked == [(["langgraph_worker_1"], "stop")]
+
+
+def test_foreground_restart_requires_explicit_opt_in(monkeypatch):
+    args = stack.build_parser().parse_args(["restart"])
+    assert args.foreground is False
+    args = stack.build_parser().parse_args(["restart", "--foreground"])
+    assert args.foreground is True
+
+
+def test_follow_owns_launched_pid_instead_of_shared_pid_record(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "backend_8200")
+    iterations = iter([True, False])
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: next(iterations, False))
+    monkeypatch.setattr(stack, "health_ok", lambda _service: True)
+    monkeypatch.setattr(stack, "read_pid", lambda _service: pytest.fail(
+        "foreground ownership must not depend on a replaceable shared PID record"
+    ))
+    monkeypatch.setattr(stack, "terminate", lambda _service, _pid: False)
+    assert stack.follow([svc], [(svc, 7412)]) == 1
+
+
+def test_follow_exited_child_is_not_taskkilled_again(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "backend_8200")
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: False)
+    monkeypatch.setattr(stack, "terminate", lambda _service, _pid: pytest.fail(
+        "an already exited child must not be sent to taskkill"
+    ))
+    assert stack.follow([svc], [(svc, 22936)]) == 1
+
+
+def test_partial_foreground_stop_preserves_unselected_chrome(monkeypatch):
+    svc = next(s for s in stack.build_services() if s.key == "backend_8200")
+
+    class InterruptingTime:
+        @staticmethod
+        def sleep(_seconds):
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(stack, "time", InterruptingTime())
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(stack, "pid_matches_service", lambda _service, _pid: True)
+    monkeypatch.setattr(stack, "terminate", lambda _service, _pid: True)
+    monkeypatch.setattr(stack, "clear_pid", lambda _service, **_kwargs: None)
+    with patch.object(stack, "cmd_stop") as stop:
+        assert stack.follow([svc], [(svc, 1776)]) == 0
+    stop.assert_not_called()
+
+
 def test_follow_propagates_stop_failure(monkeypatch):
     class InterruptingTime:
         @staticmethod
@@ -643,18 +1043,20 @@ def test_follow_propagates_stop_failure(monkeypatch):
             raise KeyboardInterrupt()
 
     monkeypatch.setattr(stack, "time", InterruptingTime())
-    monkeypatch.setattr(stack, "cmd_stop", lambda _args: 1)
-    assert stack.follow([]) == 1
+    svc = next(s for s in stack.build_services() if s.key == "backend_8200")
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(stack, "pid_matches_service", lambda _service, _pid: True)
+    monkeypatch.setattr(stack, "terminate", lambda _service, _pid: False)
+    assert stack.follow([svc], [(svc, 4412)]) == 1
 
 
 def test_follow_detects_exited_child_and_propagates_stop_failure(monkeypatch):
     svc = next(s for s in stack.build_services() if s.key == "backend_8200")
-    monkeypatch.setattr(stack, "health_ok", lambda _service: False)
-    monkeypatch.setattr(stack, "read_pid", lambda _service: 4412)
+    alive = iter([False, True])
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: next(alive))
     monkeypatch.setattr(stack, "pid_matches_service", lambda _service, _pid: True)
-    monkeypatch.setattr(stack, "pid_alive", lambda _pid: False)
-    monkeypatch.setattr(stack, "cmd_stop", lambda _args: 1)
-    assert stack.follow([svc]) == 1
+    monkeypatch.setattr(stack, "terminate", lambda _service, _pid: False)
+    assert stack.follow([svc], [(svc, 4412)]) == 1
 
 
 def test_dev_cache_maintenance_explicitly_keeps_dev_mode():

@@ -122,7 +122,7 @@ def error_outline(exc: BaseException) -> dict | None:
     allowed = (
         "reason", "started", "stopped", "thread_id", "run_id", "execution_id",
         "run_status", "run_error", "dsh_error", "browser_acceptance_channel",
-        "owner_exists_after", "cdp_9222_after", "captured_tool_events", "errors",
+        "owner_exists_after", "cdp_port_after", "captured_tool_events", "errors",
     )
     return {key: details.get(key) for key in allowed if key in details}
 
@@ -193,7 +193,7 @@ def main() -> int:
             "execution_id", "dsh_session_id", "run_status", "run_error", "answer",
             "dsh_error", "dsh_terminal_reason", "dsh_diagnostics",
             "tool_calls", "tool_events", "captured_tool_events", "evidence_collection",
-            "chrome_observations", "owner_exists_after", "cdp_9222_after",
+            "chrome_observations", "owner_exists_after", "cdp_port_after",
             "preexisting_chrome", "lazy_launch_verified", "browser_acceptance_channel",
             "browser_acceptance_note", "observation_stage_error",
             "evidence_collection_failure", "browser_contract_failure",
@@ -206,7 +206,7 @@ def main() -> int:
         payload["worker_evidence_file"] = safe.get("evidence_file", "")
         payload["browser_cleanup"] = {
             "owner_exists_after": safe.get("owner_exists_after"),
-            "cdp_9222_after": safe.get("cdp_9222_after"),
+            "cdp_port_after": safe.get("cdp_port_after"),
             "owned_browser_released": not safe.get("owner_exists_after"),
         }
 

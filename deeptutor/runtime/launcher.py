@@ -226,12 +226,14 @@ def _no_window_kwargs() -> dict[str, Any]:
     delivered CTRL_C_EXIT to it, which the launcher read as "my frontend
     exited" and answered by stopping the backend as well (#1501).
 
-    Stdout and stderr handles are inherited independently of console
-    allocation, so a foreground launch still prints exactly as before. Off
-    Windows there is nothing to suppress and this is empty.
+    An explicitly foreground launch inherits the parent's console instead;
+    this does not detach the child and keeps stdout/stderr diagnostics intact.
+    Off Windows there is nothing to suppress and this is empty.
     """
     if os.name != "nt":
         return {}
+    if os.environ.get("DEEPTUTOR_FOREGROUND_LAUNCH") == "1":
+        return {"creationflags": 0}
     return {"creationflags": subprocess.CREATE_NO_WINDOW}  # type: ignore[attr-defined]
 
 
@@ -978,10 +980,55 @@ def _source_production_env(
     return env
 
 
+def _source_input_bytes(path: Path, dist: str) -> bytes:
+    """Use the same build-time generated declarations as web/scripts/build.mjs.
+
+    Production builds must not fingerprint an earlier build's incidental
+    next-env rewrite or an unrelated checked-in development tsconfig.
+    """
+    if path.name == "next-env.d.ts":
+        import re
+
+        raw = path.read_bytes()
+        text = raw.decode("utf-8")
+        pattern = r'"\./\.next[^"/]+/(?:dev/)?types/routes\.d\.ts";'
+        replaced, count = re.subn(
+            pattern, f'"./{dist}/types/routes.d.ts";', text,
+        )
+        return replaced.encode("utf-8") if count == 1 else re.sub(
+            r'^\s*(?://[^\n]*)?import\s+["\']\./\.next[^"\']+types/routes\.d\.ts["\'];?\r?\n?',
+            f'import "./{dist}/types/routes.d.ts";\n',
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        ).encode("utf-8")
+    if path.name == "tsconfig.json":
+        config = json.loads(path.read_text(encoding="utf-8"))
+        includes = config.get("include", [])
+        if isinstance(includes, list):
+            import re
+
+            pattern = re.compile(r"^\.next[^/]+/(?:dev/)?types/\*\*/\*\.ts$")
+            config["include"] = [
+                entry for entry in includes
+                if not isinstance(entry, str) or not pattern.match(entry)
+            ] + [f"{dist}/types/**/*.ts", f"{dist}/dev/types/**/*.ts"]
+        return (
+            json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+    return path.read_bytes()
+
+
 def _source_build_fingerprint(source: Path, env: dict[str, str]) -> str:
-    """Hash source inputs and build-time public settings for build reuse."""
+    """Hash inputs with generated production type and cache files normalized."""
+
+    from deeptutor.runtime.standalone_runtime import (
+        PUBLISHED_RUNTIME_NAME,
+        SOURCE_BUILD_RECEIPT_NAME,
+    )
 
     digest = hashlib.sha256()
+    digest.update(b"testlab-standalone-receipt-v2\0")
     for key in (
         "DEEPTUTOR_NEXT_DIST_DIR",
         "NEXT_PUBLIC_API_BASE",
@@ -1002,9 +1049,15 @@ def _source_build_fingerprint(source: Path, env: dict[str, str]) -> str:
         )
         root = Path(dirpath)
         candidates.extend(root / name for name in sorted(filenames))
+    for path in (source, source / ".next-web"):
+        for name in (PUBLISHED_RUNTIME_NAME, SOURCE_BUILD_RECEIPT_NAME):
+            generated = path / name
+            if generated in candidates:
+                candidates.remove(generated)
     if version_file.is_file():
         candidates.append(version_file)
 
+    dist = env["DEEPTUTOR_NEXT_DIST_DIR"]
     for path in candidates:
         relative = (
             path.relative_to(source).as_posix()
@@ -1013,9 +1066,14 @@ def _source_build_fingerprint(source: Path, env: dict[str, str]) -> str:
         )
         digest.update(relative.encode("utf-8"))
         digest.update(b"\0")
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
+        content = (
+            _source_input_bytes(path, dist)
+            if path.parent == source
+            and path.name in {"next-env.d.ts", "tsconfig.json"}
+            and path.is_file()
+            else path.read_bytes()
+        )
+        digest.update(content)
         digest.update(b"\0")
     return digest.hexdigest()
 
@@ -1043,6 +1101,14 @@ def _ensure_source_production_build(
     dist = source / env["DEEPTUTOR_NEXT_DIST_DIR"]
     marker = dist / SOURCE_BUILD_MARKER
     payload = {"fingerprint": _source_build_fingerprint(source, env)}
+    from deeptutor.runtime.standalone_runtime import _matching_runtime_receipt
+
+    if _matching_runtime_receipt(
+        source,
+        dist,
+        expected_fingerprint=payload["fingerprint"],
+    ):
+        return
     if (dist / "BUILD_ID").is_file() and (dist / "standalone" / "server.js").is_file():
         try:
             if json.loads(marker.read_text(encoding="utf-8")) == payload:

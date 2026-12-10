@@ -10,10 +10,12 @@ langgraph server/uvicorn 的事件循环不支持 asyncio.create_subprocess_exec
 """
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -32,12 +34,33 @@ from deeptutor.testlab_backend.models.project import Project
 from deeptutor.testlab_backend.models.web_test import WebTest, WebTestRun, WebTestRunStatus
 from deeptutor.testlab_backend.services.allure_report import generate_single_file_report
 from deeptutor.testlab_backend.services import execution_memory
-from deeptutor.testlab_backend.services.webtest_workspace import resolve_script, webtest_root
+from deeptutor.testlab_backend.services.webtest_workspace import (
+    _PROJECT_ROOT, resolve_script, webtest_root,
+)
+from deeptutor.runtime.source_python import configure_source_runtime, source_python_command
+
+
+def _pytest_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    configure_source_runtime(environment, _PROJECT_ROOT)
+    return environment
+
+
+def _pytest_command(arguments: list[str]) -> list[str]:
+    """Keep host token isolation while initializing the project's own pytest."""
+    return source_python_command(_PROJECT_ROOT, ["-m", "pytest", *arguments])
 
 WEB_RUN_TIMEOUT = 300
 # 恢复不作运行时长判定：保存锁等待和 pytest 执行各有独立的超时边界，
 # 执行中仍存活的登记 worker 可生成报告，不因(run status=running)被误判为孤儿。
 _LOCAL_OWNER = f"{os.environ.get('TESTLAB_SUPERVISED_WORKER') or 'local'}:{os.getpid()}"
+
+import psutil
+
+try:
+    _OWNER_STARTED_AT: float | None = psutil.Process(os.getpid()).create_time()
+except psutil.Error:
+    _OWNER_STARTED_AT = None
 
 _CASE_DETAIL_MSG_LIMIT = 2000
 _PYTEST_OUTPUT_TAIL_BYTES = 16_000
@@ -212,8 +235,17 @@ def _terminate_pytest(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=1)
 
 
-def _owner_is_alive(owner: str | None) -> bool | None:
-    """仅核对本机记录的执行所有者；无法确认身份时不得回收。"""
+def _owner_started_at(value: Any) -> float | None:
+    """Normalize the persisted process epoch; legacy/malformed values fail closed."""
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
+def _owner_is_alive(owner: str | None, *, started_at: float | None = None) -> bool | None:
+    """Return True/False only when the persisted process identity is proven."""
     if not owner:
         return None
     try:
@@ -221,7 +253,7 @@ def _owner_is_alive(owner: str | None) -> bool | None:
         pid = int(raw_pid)
     except (ValueError, AttributeError):
         return None
-    if not worker or pid <= 0:
+    if pid <= 0 or worker not in {"local", "langgraph_worker_1", "langgraph_worker_2"}:
         return None
     import re
     import psutil
@@ -230,23 +262,34 @@ def _owner_is_alive(owner: str | None) -> bool | None:
         process = psutil.Process(pid)
         if not process.is_running() or process.status() == psutil.STATUS_ZOMBIE:
             return False
+        started_at = _owner_started_at(started_at)
+        if started_at is not None:
+            # This field has always been an epoch, not ISO text. A reused PID
+            # cannot inherit the old owner's identity. A missing/invalid legacy
+            # timestamp cannot disprove identity, so retain that run instead.
+            if abs(process.create_time() - started_at) > 0.001:
+                return False
         if worker == "local":
             return True
-        if worker not in {"langgraph_worker_1", "langgraph_worker_2"}:
-            return False
         command = " ".join(process.cmdline())
         port = 2026 + int(worker.rsplit("_", 1)[1])
         return ("start_langgraph_worker.py" in command
                 and re.search(rf"(?<!\d){port}(?!\d)", command) is not None)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError):
+    except psutil.NoSuchProcess:
+        # A vanished PID proves this particular owner is gone. AccessDenied is
+        # deliberately handled separately: lack of permission proves nothing.
+        return False
+    except (psutil.AccessDenied, ValueError):
         return None
 
 
 def recovery_reason(run: WebTestRun) -> str | None:
     """只有可证明原所有者已失效才登记失败；身份不明或超时均不猜。"""
-    owner = (run.execution_config or {}).get("owner")
-    if _owner_is_alive(owner) is False:
-        return "原执行 worker 已退出；请保留产物并核对日志后手动重跑，未自动生成用例统计。"
+    config = run.execution_config or {}
+    owner = config.get("owner")
+    started_at = _owner_started_at(config.get("owner_started_at"))
+    if _owner_is_alive(owner, started_at=started_at) is False:
+        return "原执行 worker 已退出或进程身份已被复用；请保留产物并核对日志后手动重跑，未自动生成用例统计。"
     return None
 
 
@@ -297,6 +340,15 @@ def _settle_posix_process(process: subprocess.Popen[bytes], *, force: bool) -> N
         raise RuntimeError("pytest 进程树回收失败") from error
 
 
+def _pytest_lifecycle(temp_dir: Path, event: str, **fields: Any) -> None:
+    """Retain non-secret launch facts even when the child writes no stdout/stderr."""
+    with (temp_dir / "pytest-runner.jsonl").open("a", encoding="utf-8") as evidence:
+        evidence.write(json.dumps({
+            "event": event, "recorded_at": datetime.now(timezone.utc).isoformat(), **fields,
+        }, ensure_ascii=False) + "\n")
+        evidence.flush()
+
+
 def _run_pytest_process(
     cmd: list[str], *, cwd: Path, env: dict[str, str], temp_dir: Path, timeout: int,
     cancel: threading.Event,
@@ -309,6 +361,18 @@ def _run_pytest_process(
     assigned = False
     force_cleanup = True
     started = time.monotonic()
+    control_env = {
+        key: env.get(key) for key in (
+            "PYTHONPATH", "DEEPTUTOR_SOURCE_ROOT", "PYTHONHOME", "PYTHONSAFEPATH",
+            "PYTEST_ADDOPTS", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONUNBUFFERED",
+            "TEMP", "TMP", "TMPDIR",
+        )
+    }
+    _pytest_lifecycle(
+        temp_dir, "launch", command=cmd, cwd=str(cwd), control_env=control_env,
+        parent_pid=os.getpid(), parent_executable=sys.executable,
+        creation_options=_pytest_process_options(),
+    )
     with (temp_dir / "pytest-output.log").open("xb") as log:
         try:
             if job is not None:
@@ -317,9 +381,11 @@ def _run_pytest_process(
                 cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, **_pytest_process_options(),
             )
+            _pytest_lifecycle(temp_dir, "spawned", pid=process.pid)
             if job is not None:
                 job.assign_and_resume(int(process._handle), process.pid)
                 assigned = True
+                _pytest_lifecycle(temp_dir, "assigned_and_resumed", pid=process.pid)
             if cancel.is_set():
                 raise asyncio.CancelledError
             while True:
@@ -332,16 +398,30 @@ def _run_pytest_process(
                     returncode = process.poll()
                 if returncode is not None:
                     force_cleanup = False
+                    log.flush()
+                    _pytest_lifecycle(
+                        temp_dir, "process_exit", pid=process.pid, returncode=returncode,
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                        pytest_output_bytes=(temp_dir / "pytest-output.log").stat().st_size,
+                    )
                     return returncode, False
                 if cancel.is_set():
                     raise asyncio.CancelledError
                 if time.monotonic() - started >= timeout:
+                    _pytest_lifecycle(temp_dir, "timeout_requested", pid=process.pid, timeout=timeout)
                     (job or process).terminate()
                     process.wait(timeout=10)
                     force_cleanup = False
                     return None, True
                 if job is None:
                     time.sleep(0.1)
+        except BaseException as exc:
+            # Preserve only process-bound diagnostics, never dump credentials or full env.
+            _pytest_lifecycle(
+                temp_dir, "runner_error", pid=process.pid if process else None,
+                error_type=type(exc).__name__, error_message=str(exc)[:2000],
+            )
+            raise
         finally:
             if job is not None:
                 job.settle(process, assigned, terminate=force_cleanup)
@@ -384,6 +464,16 @@ FAILURE_SUGGESTIONS = {
     "timeout": f"执行超时({WEB_RUN_TIMEOUT}s):页面加载慢或脚本内死等;看输出判断,脚本等待策略问题可修复复跑,站点响应慢如实报告",
     "unknown": "未分类失败:阅读 error_message 后自行判断,无法判断就如实报告用户",
 }
+
+
+def _pytest_failure_message(output_text: str, returncode: int | None) -> str | None:
+    """Never turn an abnormal, output-free process exit into an empty diagnosis."""
+    if returncode == 0:
+        return None
+    return output_text or (
+        f"pytest 以退出码 {returncode!r} 退出，未产生标准输出或标准错误，"
+        "未生成可验收结果；请查看同目录 pytest-runner.jsonl 中的启动与退出证据。"
+    )
 
 
 def _classify_failure(output_text: str, stats: dict[str, Any], timed_out: bool, returncode: int) -> str | None:
@@ -459,6 +549,8 @@ def _parse_junit_cases(junit_path: Path) -> list[dict[str, Any]]:
         item: dict[str, Any] = {
             "name": tc.get("name") or "",
             "classname": tc.get("classname") or "",
+            "node_id": tc.get("file", "").replace("\\", "/") + "::" + (tc.get("name") or "")
+            if tc.get("file") and tc.get("name") else None,
             "status": "passed",
             "duration_ms": int(float(tc.get("time", 0) or 0) * 1000),
         }
@@ -485,6 +577,272 @@ def _parse_junit_cases(junit_path: Path) -> list[dict[str, Any]]:
     return cases
 
 
+
+def _script_relative_path(script_abs: Path) -> str:
+    script_abs = script_abs.resolve()
+    try:
+        return script_abs.relative_to(webtest_root()).as_posix()
+    except ValueError as exc:
+        raise ValueError("用例收集结果不属于当前套件，拒绝执行") from exc
+
+
+def _collected_case(node_id: str, script_abs: Path) -> dict[str, str]:
+    """Only flat test functions in this exact script are valid scoped targets."""
+    prefix = _script_relative_path(script_abs) + "::"
+    if not isinstance(node_id, str) or not node_id.startswith(prefix):
+        raise ValueError("用例收集结果不属于当前套件，拒绝执行")
+    suffix = node_id[len(prefix):]
+    case_name = suffix.split("[", 1)[0]
+    parametrization = suffix[len(case_name):]
+    if (
+        not case_name or "::" in suffix
+        or not case_name.isidentifier()
+        or (parametrization and (
+            not parametrization.startswith("[") or not parametrization.endswith("]")
+            or "[" in parametrization[1:] or "]" in parametrization[:-1]
+        ))
+    ):
+        raise ValueError(f"pytest 用例地址不是脚本内的精确函数节点: {node_id[:500]}")
+    return {"case_name": case_name, "node_id": node_id}
+
+
+def _junit_node_id(item: dict[str, Any], script_abs: Path) -> str:
+    """Normalize supported pytest JUnit forms without guessing another suite."""
+    name = item.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("pytest JUnit 缺少用例名称，拒绝推断执行范围")
+    filename = item.get("file")
+    if isinstance(filename, str) and filename:
+        target = Path(filename.replace("\\", "/")).as_posix()
+        expected = _script_relative_path(script_abs)
+        if target == expected:
+            relative = expected
+        else:
+            absolute = Path(filename)
+            if not absolute.is_absolute():
+                absolute = webtest_root() / absolute
+            try:
+                relative = absolute.relative_to(webtest_root()).as_posix()
+            except (OSError, ValueError) as exc:
+                raise ValueError("pytest JUnit 文件不属于当前工作区") from exc
+        return _collected_case(f"{relative}::{name}", script_abs)["node_id"]
+    classname = item.get("classname")
+    if not isinstance(classname, str) or not classname:
+        raise ValueError("pytest JUnit 同时缺少 file 和 classname，不能证明执行范围")
+    relative = classname.removesuffix(".py").replace(".", "/") + ".py"
+    return _collected_case(f"{relative}::{name}", script_abs)["node_id"]
+
+
+async def _await_owned_pytest(
+    cmd: list[str], *, env: dict[str, str], temp_dir: Path, timeout: int,
+) -> tuple[int | None, bool]:
+    """Cancellation always waits for this run's entire process tree to settle."""
+    cancel = threading.Event()
+    current = asyncio.current_task()
+    completed = False
+
+    def propagate_cancellation(_task) -> None:
+        if not completed:
+            cancel.set()
+
+    if current is not None:
+        current.add_done_callback(propagate_cancellation)
+    task = asyncio.create_task(asyncio.to_thread(
+        _run_pytest_process, cmd, cwd=webtest_root(), env=env,
+        temp_dir=temp_dir, timeout=timeout, cancel=cancel,
+    ))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        cancel.set()
+        cleanup = await asyncio.gather(task, return_exceptions=True)
+        if cleanup and isinstance(cleanup[0], BaseException) and not isinstance(cleanup[0], asyncio.CancelledError):
+            raise RuntimeError("取消后的 pytest 进程树回收失败") from cleanup[0]
+        raise
+    finally:
+        completed = True
+        if current is not None:
+            current.remove_done_callback(propagate_cancellation)
+
+
+def _output_tail(temp_dir: Path, limit: int = 3000) -> str:
+    path = temp_dir / "pytest-output.log"
+    data = path.read_bytes()[-_PYTEST_OUTPUT_TAIL_BYTES:] if path.is_file() else b""
+    return data.decode("utf-8", errors="replace")[-limit:]
+
+
+def _collection_probe() -> str:
+    """Return pytest-owned, exact node IDs without executing test functions."""
+    return '''
+import json
+import os
+
+
+class CollectionProbe:
+    def pytest_collection_finish(self, session):
+        with open(os.environ["TESTLAB_COLLECTION_JSON"], "w", encoding="utf-8") as output:
+            json.dump([item.nodeid for item in session.items], output)
+
+
+def pytest_configure(config):
+    config.pluginmanager.register(CollectionProbe(), "testlab_collection_probe")
+'''
+
+
+def _collection_probe_module() -> str:
+    """Reserve a dedicated module name, without shadowing a user's probe."""
+    return "testlab_webtest_collection_probe"
+
+
+async def collect_webtest_cases(script_abs: Path) -> list[dict[str, str]]:
+    """Collect test metadata only; collection hooks may still execute, not test bodies."""
+    try:
+        script_abs.resolve().relative_to(webtest_root().resolve())
+    except (OSError, ValueError) as exc:
+        raise ValueError("用例脚本不属于当前 webtest 工作区，拒绝收集") from exc
+    env = _pytest_environment()
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["JUNIT_FAMILY"] = "xunit1"
+    with tempfile.TemporaryDirectory(prefix="testlab-web-collect-") as directory:
+        temp_dir = Path(directory)
+        env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temp_dir)
+        env.pop("PYTEST_ADDOPTS", None)
+        probe_name = _collection_probe_module()
+        probe_path = temp_dir / f"{probe_name}.py"
+        probe_path.write_text(_collection_probe(), encoding="utf-8")
+        env["PYTHONPATH"] = os.pathsep.join([
+            str(temp_dir), env.get("PYTHONPATH", ""),
+        ])
+        env["TESTLAB_COLLECTION_JSON"] = str(temp_dir / "collected.json")
+        cmd = _pytest_command([
+            str(script_abs),
+            f"--rootdir={webtest_root()}",
+            "--collect-only", "-q", "--no-header", "-p", "no:cacheprovider",
+            "-p", probe_name,
+        ])
+        returncode, timed_out = await _await_owned_pytest(cmd, env=env, temp_dir=temp_dir, timeout=60)
+        output = _output_tail(temp_dir)
+        if timed_out:
+            raise ValueError("用例收集超时（60s），已回收收集进程且未创建运行记录，请修复脚本的模块级错误")
+        if returncode != 0:
+            raise ValueError("用例收集失败，未创建运行记录: " + output)
+        try:
+            collected_nodes = json.loads((temp_dir / "collected.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ValueError("pytest 未返回可验证的用例收集证据，未创建运行记录") from exc
+        if not isinstance(collected_nodes, list) or any(not isinstance(node, str) for node in collected_nodes):
+            raise ValueError("用例收集证据格式无效，未创建运行记录")
+        cases: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for node_id in collected_nodes:
+            case = _collected_case(node_id, script_abs)
+            if case["node_id"] not in seen:
+                cases.append(case)
+                seen.add(case["node_id"])
+        if not cases:
+            raise ValueError("没有收集到当前脚本中的用例，未创建运行记录: " + output[-1000:])
+        return cases
+
+
+def normalize_case_name(case_name: str | None) -> str | None:
+    """Validate the restricted tool contract, never an arbitrary pytest expression."""
+    if case_name is None:
+        return None
+    if (
+        not isinstance(case_name, str)
+        or not case_name.strip() or len(case_name) > 200
+        or not case_name.isidentifier() or any(character in case_name for character in "[]:/\\")
+    ):
+        raise ValueError("case_name 只能是 list_webtest_suite_cases 返回的唯一 pytest 函数名；不接受路径、空值、-k 表达式或参数化节点")
+    return case_name.strip()
+
+
+def resolve_test_selection(
+    collected_cases: list[dict[str, str]], case_name: str,
+) -> dict[str, Any]:
+    """Resolve exactly one named test function; never choose first or fall back."""
+    requested = normalize_case_name(case_name)
+    if requested is None:
+        raise ValueError("指定前置执行必须提供唯一 case_name，不能回退完整套件")
+    nodes: set[str] = set()
+    for case in collected_cases:
+        if not isinstance(case, dict):
+            raise ValueError("用例收集结果结构无效，拒绝推断执行范围")
+        name, node = case.get("case_name"), case.get("node_id")
+        if (
+            not isinstance(name, str) or not name.isidentifier()
+            or not isinstance(node, str) or not node or node in nodes
+        ):
+            raise ValueError("用例收集结果缺少可信且唯一的函数名和精确节点")
+        nodes.add(node)
+    names = sorted({case["case_name"] for case in collected_cases})
+    matching_names = [name for name in names if name == requested
+                      or name.removeprefix("test_") == requested]
+    if len(matching_names) != 1:
+        raise ValueError(
+            f"用例选择必须命中唯一函数名，实际为 {len(matching_names)} 个: {requested!r}。"
+            "先调用 list_webtest_suite_cases 读取真实候选；零匹配/同名歧义均不得改跑完整套件。"
+        )
+    selected_name = matching_names[0]
+    exact = [case for case in collected_cases if case["case_name"] == selected_name]
+    if not exact:
+        raise ValueError("已匹配函数没有可用的精确参数化节点，拒绝回退完整套件")
+    return {
+        "selection_mode": "single_case", "requested_case_name": requested,
+        "selected_case_name": selected_name,
+        "selected_cases": [selected_name],
+        "resolved_cases": [case["node_id"] for case in exact],
+        "resolved_case_count": len(exact),
+    }
+
+
+async def _resolve_selection(script_abs: Path, config: dict) -> dict[str, Any]:
+    requested = (config.get("cases") or {}).get("selected_cases") or []
+    if len(requested) > 1:
+        # Reserved list form makes the internal scoped contract explicit without
+        # accepting arbitrary expressions or choosing a whole suite by indecision.
+        raise ValueError("一次前置选择只允许一个唯一 case_name，不能回退整套")
+    if not requested:
+        return {"selection_mode": "full_suite", "selected_cases": []}
+    selection = resolve_test_selection(await collect_webtest_cases(script_abs), requested[0])
+    return selection
+
+
+def _validate_execution_selection(
+    selection: dict[str, Any] | None, script_abs: Path,
+) -> list[str]:
+    """Validate one collected function before and after running, using one rule."""
+    selected_nodes = (selection or {}).get("resolved_cases") or []
+    if not selection or selection.get("selection_mode") == "full_suite":
+        if selected_nodes:
+            raise ValueError("完整套件运行不得混入节点选择")
+        return []
+    if selection.get("selection_mode") != "single_case":
+        raise ValueError("未知用例选择模式，拒绝运行")
+
+    requested = normalize_case_name(selection.get("requested_case_name"))
+    selected_name = normalize_case_name(selection.get("selected_case_name"))
+    matching_names = [
+        name for name in (selected_name, selected_name.removeprefix("test_") if selected_name else None)
+        if name is not None
+    ]
+    if (
+        requested not in matching_names
+        or not isinstance(selected_nodes, list)
+        or not selected_nodes
+        or any(not isinstance(node, str) for node in selected_nodes)
+        or selection.get("selected_cases") != [selected_name]
+        or selection.get("resolved_case_count") != len(selected_nodes)
+        or len(set(selected_nodes)) != len(selected_nodes)
+    ):
+        raise ValueError("单条选择的请求、函数名、参数化节点或数量不一致，拒绝执行或登记")
+    for node in selected_nodes:
+        if _collected_case(node, script_abs)["case_name"] != selected_name:
+            raise ValueError("所选节点不属于已匹配的唯一函数，拒绝执行或登记")
+    return selected_nodes
+
+
 async def _execute_pytest(
     project: Project,
     *,
@@ -493,6 +851,7 @@ async def _execute_pytest(
     headless: bool,
     timeout: int = WEB_RUN_TIMEOUT,
     run_identifier: str | None = None,
+    selection: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = datetime.now(timezone.utc)
     run_identifier = run_identifier or f"WTR-{started.strftime('%Y%m%d')}-{uuid4().hex[:6].upper()}"
@@ -503,7 +862,7 @@ async def _execute_pytest(
     )
     junit_path.parent.mkdir(parents=True, exist_ok=True)
 
-    env = os.environ.copy()
+    env = _pytest_environment()
     if base_url:
         env["WEBTEST_BASE_URL"] = base_url
     env["WEBTEST_HEADLESS"] = "1" if headless else "0"
@@ -515,52 +874,33 @@ async def _execute_pytest(
     temp_root = allure_dir.parent / "runtime" / run_identifier
     temp_root.mkdir(parents=True, exist_ok=True)
     env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temp_root)
+    env["JUNIT_FAMILY"] = "xunit1"
     env["PYTEST_ADDOPTS"] = f"--basetemp={temp_root / 'pytest-tmp'} {env.get('PYTEST_ADDOPTS', '')}".strip()
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     cancel = threading.Event()
 
-    cmd = [
-        sys.executable, "-u", "-m", "pytest", str(script_abs),
+    selected_nodes = _validate_execution_selection(selection, script_abs)
+
+    cmd = _pytest_command([
+        *(selected_nodes or [str(script_abs)]),
+        # Match collection's rootdir: an inherited outer --basetemp belongs
+        # under a different pytest root, whose temporary path must not become
+        # part of this suite's JUnit classname and case identity. JUNIT_FAMILY
+        # above selects xunit1; pytest 9 exposes that setting as ini/env only.
+        f"--rootdir={webtest_root()}",
         "-q", "--tb=short",
         f"--junitxml={junit_path}",
         f"--alluredir={allure_dir}",
-    ]
+    ])
     # Propagate an actual parent-task cancellation into the blocking worker;
     # add_done_callback runs on the loop, then this synchronous thread observes
     # the event and terminates its own Job before settling its OS processes.
-    current = asyncio.current_task()
-    completed = False
-    cancellation_callback = lambda _task: None if completed else cancel.set()
-    if current is not None:
-        current.add_done_callback(cancellation_callback)
-
-    task = asyncio.create_task(asyncio.to_thread(
-        _run_pytest_process,
-        cmd, cwd=webtest_root(), env=env, temp_dir=temp_root, timeout=timeout, cancel=cancel,
-    ))
-    try:
-        # Shield the cleanup wait; awaiting task after cancellation cannot
-        # synchronously throw before this coroutine can set the stop event.
-        returncode, timed_out = await asyncio.shield(task)
-    except asyncio.CancelledError:
-        cancel.set()
-        cleanup = await asyncio.gather(task, return_exceptions=True)
-        if cleanup and isinstance(cleanup[0], BaseException) and not isinstance(cleanup[0], asyncio.CancelledError):
-            # A failed process-tree cleanup is not a successful cancellation.
-            raise RuntimeError("取消后的 pytest 进程树回收失败") from cleanup[0]
-        # Do not manufacture a completed run after caller cancellation.
-        raise
-    finally:
-        completed = True
-        if current is not None:
-            current.remove_done_callback(cancellation_callback)
+    returncode, timed_out = await _await_owned_pytest(
+        cmd, env=env, temp_dir=temp_root, timeout=timeout,
+    )
     duration_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
-    output_path = temp_root / "pytest-output.log"
-    output = b""
-    if output_path.is_file():
-        output = output_path.read_bytes()[-_PYTEST_OUTPUT_TAIL_BYTES:]
-    output_text = output.decode("utf-8", errors="replace")[-3000:] if output else ""
+    output_text = _output_tail(temp_root)
 
     # pytest 被超时/中断杀掉时可能只留空或损坏 XML；不把半成品标作可下载结果。
     # 完整 XML 与 Allure 同属该次运行目录，失败用例也必须保留以便诊断。
@@ -604,8 +944,24 @@ async def _execute_pytest(
             "拿返回的截图与日志把脚本改成真实可用的定位器/断言,"
             "save_web_test_script 更新后复跑;midscene 推进成功同样计修复轮次"
         )
+    # An option/import/collection error may produce no JUnit at all. Return its
+    # actual pytest diagnostic as a failed run instead of masking it as a
+    # selection mismatch. A completed process still has to account for every
+    # selected node, including an empty/partial selection result.
+    if selected_nodes and returncode == 0 and not timed_out:
+        try:
+            executed_nodes = [_junit_node_id(case, script_abs) for case in case_details]
+        except ValueError as exc:
+            raise RuntimeError(f"实际执行 JUnit 缺少可信的脚本内节点，拒绝登记选择结果: {exc}") from exc
+        if not junit_return_path or set(executed_nodes) != set(selected_nodes):
+            raise RuntimeError(
+                f"实际执行用例与已解析选择不一致: requested={sorted(selected_nodes)}, "
+                f"actual={executed_nodes}；保留本次 pytest 和 JUnit 证据"
+            )
+
     return {
         "identifier": run_identifier,
+        "selection": selection or {"selection_mode": "full_suite", "selected_cases": []},
         "duration_ms": duration_ms,
         "returncode": returncode,
         "timed_out": timed_out,
@@ -618,7 +974,7 @@ async def _execute_pytest(
         "error_message": (
             f"执行超时({timeout}s)\n{output_text}"
             if timed_out
-            else (output_text if returncode != 0 else None)
+            else _pytest_failure_message(output_text, returncode)
         ),
         "failure_category": category,
         "suggestion": FAILURE_SUGGESTIONS.get(category) if category else None,
@@ -631,7 +987,7 @@ async def _execute_pytest(
 
 
 async def recover_web_runs(session=None, *, now=None) -> dict[str, int]:
-    """启动时仅回收孤立 Web 运行；已有 JUnit 只登记产物，不补造执行统计。"""
+    """扫描并回收孤立 Web 运行；已有 JUnit 只登记产物，不补造执行统计。"""
     from sqlalchemy import select
 
     created_session = session is None
@@ -664,6 +1020,20 @@ async def recover_web_runs(session=None, *, now=None) -> dict[str, int]:
                     config["recovery_evidence"] = {"complete_junit": True, **stats}
             run.status = "failed"
             run.error_message = f"执行链恢复：{reason}"
+            from deeptutor.testlab_backend.services.test_execution_aggregation import (
+                _terminal_web_progress,
+            )
+
+            previous_steps = list((config.get("progress") or {}).get("completed_steps") or [])
+            recovered_at = now or datetime.now(timezone.utc)
+            if recovered_at.tzinfo is None:
+                recovered_at = recovered_at.replace(tzinfo=timezone.utc)
+            config["recovered_at"] = recovered_at.isoformat()
+            config["progress"] = _terminal_web_progress(
+                run,
+                completed_steps=[*previous_steps, "执行链恢复已登记，未生成用例统计"],
+                next_step="保留现有产物，核对日志后重新提交一次运行",
+            )
             run.execution_config = config
             session.add(run)
             recovered += 1
@@ -701,6 +1071,13 @@ async def execute_web_suite_impl(
             "status": "error",
             "error": f"套件脚本不存在(workspace/webtest 下),请重新生成:{web_test.script_path}",
         }
+    try:
+        selection = await _resolve_selection(script_abs, cfg)
+    except ValueError as exc:
+        return {"status": "error", "error": str(exc),
+                "selection_mode": cfg.get("selection_mode", "full_suite"),
+                "selected_cases": list(((cfg.get("cases") or {}).get("selected_cases") or [])),
+                "cases_fabricated": False}
 
     # 地址先与实际执行配置一起登记。运行中/被中断均不得静默回退到旧地址。
     run_identifier = f"WTR-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid4().hex[:6].upper()}"
@@ -716,7 +1093,9 @@ async def execute_web_suite_impl(
             "headless": bool(cfg.get("headless", True)),
             "timeout": int(cfg.get("timeout", WEB_RUN_TIMEOUT)),
             "owner": _LOCAL_OWNER,
+            "owner_started_at": _OWNER_STARTED_AT,
             "execution_started": False,
+            **selection,
         },
     )
     db.add(web_test)
@@ -734,6 +1113,7 @@ async def execute_web_suite_impl(
             headless=bool(cfg.get("headless", True)),
             timeout=int(cfg.get("timeout", WEB_RUN_TIMEOUT)),
             run_identifier=run_identifier,
+            selection=selection,
         )
     except asyncio.CancelledError:
         run.status = "cancelled"
@@ -760,6 +1140,10 @@ async def execute_web_suite_impl(
         "cases": executed["case_details"],
         "headless": bool(cfg.get("headless", True)),
         "timeout": int(cfg.get("timeout", WEB_RUN_TIMEOUT)),
+        "owner": _LOCAL_OWNER,
+        "owner_started_at": _OWNER_STARTED_AT,
+        "execution_started": True,
+        **selection,
         **({"failure_category": executed["failure_category"]} if executed["failure_category"] else {}),
         **({"junit_path": executed["junit_path"]} if executed.get("junit_path") else {}),
     }
@@ -786,6 +1170,7 @@ async def execute_web_suite_impl(
         "output_tail": executed["output_text"],
         "base_url": base_url,
         "persisted_base_url": web_test.base_url,
+        **selection,
         "report_path": executed["report_path"],
         "junit_path": executed.get("junit_path"),
     }

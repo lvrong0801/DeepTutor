@@ -43,7 +43,7 @@ const targetKeys = {
 const domainTools = new Set([
   'browser_navigate', 'browser_click', 'browser_type', 'browser_evaluate',
 ])
-const pollingTools = new Set(['get_case_gen_progress'])
+const pollingTools = new Set(['get_case_gen_progress', 'get_test_execution_status'])
 const emptyTools = new Set(['ls', 'glob'])
 const readPrefixes = ['get_', 'list_', 'find_', 'download_', 'read_', 'check_', 'search_']
 

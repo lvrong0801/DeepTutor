@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import socket
 import subprocess
 import threading
@@ -617,7 +618,7 @@ console.log('peer importer boundaries passed');
         caplog.clear()
         with caplog.at_level("ERROR", logger="deeptutor.testlab_backend.provider.host_integration"):
             with pytest.raises(
-                RuntimeError, match="peer dependencies are absent or incompatible",
+                RuntimeError, match="peer resolver child process failed",
             ):
                 install_testcase_preload(path, package, node_bin=node)
         assert cause in caplog.text
@@ -690,7 +691,7 @@ console.log('peer importer boundaries passed');
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: long_process)
     caplog.clear()
     with caplog.at_level("ERROR", logger="deeptutor.testlab_backend.provider.host_integration"):
-        with pytest.raises(RuntimeError, match="peer dependencies are absent"):
+        with pytest.raises(RuntimeError, match="peer resolver child process failed"):
             install_testcase_preload(tmp_path / "bounded-error.cjs", package, node_bin=node)
     message = next(record.getMessage() for record in caplog.records if "root-cause" in record.getMessage())
     assert "root-cause" in message and "exit=1" in message and len(message) < 2400
@@ -702,9 +703,11 @@ console.log('peer importer boundaries passed');
     monkeypatch.setenv("TESTLAB_DSH_NODE_BIN", node)
     monkeypatch.setattr(agent_contracts.shutil, "which", lambda _name: "C:/host/node.exe")
     invoked_interpreters = []
+    invoked_timeouts = []
 
-    def record_interpreter(command, **_kwargs):
+    def record_interpreter(command, **kwargs):
         invoked_interpreters.append(command[0])
+        invoked_timeouts.append(kwargs.get("timeout"))
         return empty_process
 
     # A host/job failure can terminate Node without writing stderr. Keep its
@@ -713,14 +716,35 @@ console.log('peer importer boundaries passed');
     monkeypatch.setattr(subprocess, "run", record_interpreter)
     caplog.clear()
     with caplog.at_level("ERROR", logger="deeptutor.testlab_backend.provider.host_integration"):
-        with pytest.raises(RuntimeError, match="peer dependencies are absent"):
+        with pytest.raises(RuntimeError, match="peer resolver child process failed.*exit=5"):
             install_web_guard_preload(tmp_path / "empty-stderr.cjs")
-    assert invoked_interpreters == [node]
+    # The failure path runs the resolver once, then the diagnostic ladder
+    # (cmd/path-node24 与 stdio 继承对比; none of them is a real retry).
+    comspec = os.environ.get("ComSpec") or "C:\\WINDOWS\\system32\\cmd.exe"
+    assert invoked_interpreters == [node, comspec, "C:/host/node.exe", node, node, node, node]
+    assert invoked_timeouts == [30, 15, 15, 15, 15, 15, 15]
     assert any(
-        "exit=5" in record.getMessage() and "<empty stderr>" in record.getMessage()
+        "exit=5" in record.getMessage()
+        and "<empty stderr>" in record.getMessage()
+        and "<empty stdout>" in record.getMessage()
         for record in caplog.records
     )
+    assert any(
+        "resolver ladder" in record.getMessage() and record.getMessage().count("exit=5")
+        for record in caplog.records
+    ), "diagnostic ladder outcomes must stay visible next to the failure"
     assert not (tmp_path / "empty-stderr.cjs").exists()
+
+    def expire_interpreter(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd=node, timeout=30, stderr=b"resolver did not finish")
+
+    monkeypatch.setattr(subprocess, "run", expire_interpreter)
+    caplog.clear()
+    with caplog.at_level("ERROR", logger="deeptutor.testlab_backend.provider.host_integration"):
+        with pytest.raises(RuntimeError, match="timed out after 30 seconds"):
+            install_web_guard_preload(tmp_path / "timeout.cjs", node_bin=node)
+    assert "resolver did not finish" in caplog.text
+    assert not (tmp_path / "timeout.cjs").exists()
 
 
 @pytest.mark.asyncio

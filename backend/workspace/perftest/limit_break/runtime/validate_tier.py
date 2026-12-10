@@ -7,26 +7,52 @@ import json
 from pathlib import Path
 
 CONTRACT = "goodput-v1"
+SCAN_CONTRACT = "goodput-v2"
+
+
+def result_contract(plan: dict) -> str:
+    return SCAN_CONTRACT if plan.get("exploration_mode") == "capacity_scan" else CONTRACT
+
+
 TOKEN_FIELDS = (
     "in_tok_total", "out_tok_total", "cached_tok_total",
     "avg_in_tokens", "avg_out_tokens", "in_tok_per_s", "out_tok_per_s",
     "total_tok_per_s", "usage_observed_success", "usage_missing_success",
+    "cache_observed_input_tokens",
 )
 
 
-def validate_tokens(steady: dict, form: str) -> list[str]:
-    """缺 usage 不能静默变成 0；以下字段是每档正式证据的硬合同。"""
+def validate_tokens(steady: dict, form: str, contract: str = CONTRACT) -> list[str]:
+    """缺 usage 不能静默变成 0；v2 子集证据只约束新合同。"""
     errors = []
-    cache_unavailable = (steady.get("cached_tok_total") is None
-                         and steady.get("cache_usage_observed") is False
-                         and steady.get("cache_usage_observed_success") == 0
-                         and steady.get("cache_usage_missing_success") == steady.get("success")
-                         and steady.get("kv_cache_hit_pct") is None)
-    missing = [key for key in TOKEN_FIELDS if (key != "cached_tok_total" or not cache_unavailable)
+    v2 = contract == SCAN_CONTRACT
+    success = steady.get("success") or 0
+    observed_cache = steady.get("cache_usage_observed_success")
+    missing_cache = steady.get("cache_usage_missing_success")
+    cache_unknown = (bool(success)
+                     and steady.get("cache_usage_observed") is False
+                     and isinstance(observed_cache, int) and not isinstance(observed_cache, bool)
+                     and isinstance(missing_cache, int) and not isinstance(missing_cache, bool)
+                     and observed_cache + missing_cache == success
+                     and missing_cache > 0
+                     and steady.get("kv_cache_hit_pct") is None)
+    cache_unavailable = (cache_unknown and observed_cache == 0
+                         and missing_cache == success)
+    missing = [key for key in TOKEN_FIELDS
+               if (key not in {"cached_tok_total", "cache_observed_input_tokens"} or not cache_unknown)
                and (not isinstance(steady.get(key), (int, float)) or isinstance(steady.get(key), bool))]
+    for key in ("goodput_cached_tokens",) if form == "agent" else ():
+        if steady.get(key) is not None and not cache_unknown:
+            continue
+        if steady.get(key) is None and (cache_unknown or not steady.get("goodput_responses")):
+            continue
+        missing.append(key)
+    if v2:
+        field = "latency_evidence_success"
+        if not isinstance(steady.get(field), int) or isinstance(steady.get(field), bool):
+            missing.append(field)
     if missing:
         return ["缺输入/输出 Token 计量字段: " + ",".join(missing)]
-    success = steady.get("success") or 0
     if steady["usage_observed_success"] != success or steady["usage_missing_success"]:
         errors.append(f"成功请求 usage 不完整: {steady['usage_observed_success']}/{success}")
     cache_unavailable = cache_unavailable and steady.get("usage_missing_success") == 0
@@ -43,6 +69,21 @@ def validate_tokens(steady: dict, form: str) -> list[str]:
             errors.append(f"Token 计量不能为负: {key}")
     if steady["in_tok_total"] <= 0 or steady["out_tok_total"] <= 0:
         errors.append("成功请求输入/输出 Token 总量必须大于零")
+    # v2 additions must not retroactively invalidate a complete legacy v1 JSON.
+    # Old missing evidence remains unknown; it is never filled with a zero.
+    if v2:
+        evidence = steady.get("latency_evidence_success")
+        subset_declared = (form == "agent"
+                           or steady.get("latency_evidence_from_goodput_subset") is True)
+        if (not isinstance(evidence, int) or isinstance(evidence, bool)
+                or not subset_declared or evidence > success
+                or form == "dataset" and steady.get("latency_evidence_from_goodput_subset") is not True):
+            errors.append("延迟/Token 证据必须是同一技术成功流完整请求集的成员")
+    if (not cache_unavailable
+            and (observed_cache != success or missing_cache != 0
+                 or steady["cached_tok_total"] < 0
+                 or steady["cached_tok_total"] > steady["cache_observed_input_tokens"])):
+        errors.append("缓存观测量必须绑定全部成功请求及其明确的输入 Token 分母")
     window = steady.get("window_s") or 0
     if window > 0:
         for total_key, rate_key in (("in_tok_total", "in_tok_per_s"),
@@ -55,13 +96,17 @@ def validate_tokens(steady: dict, form: str) -> list[str]:
     if success and (abs(steady["avg_in_tokens"] - steady["in_tok_total"] / success) > 0.06
                     or abs(steady["avg_out_tokens"] - steady["out_tok_total"] / success) > 0.06):
         errors.append("每请求平均 Token 与成功请求总量不一致")
-    if not cache_unavailable and steady["cached_tok_total"] > steady["in_tok_total"]:
+    if (not cache_unavailable and isinstance(steady.get("cached_tok_total"), (int, float))
+            and steady["cached_tok_total"] > steady["in_tok_total"]):
         errors.append("缓存 Token 大于输入 Token")
     if steady.get("cache_usage_missing_success") and not cache_unavailable:
         errors.append("部分成功响应缺缓存 usage 明细")
     if form == "dataset":
         for key in ("goodput_slo_requests", "goodput_slo_input_tokens",
                     "goodput_slo_output_tokens", "goodput_input_tok_s", "goodput_total_tok_s"):
+            if (not v2 and key in {"goodput_input_tok_s", "goodput_total_tok_s"}
+                    and key not in steady):
+                continue
             if not isinstance(steady.get(key), (int, float)) or isinstance(steady.get(key), bool):
                 errors.append("缺数据集 SLO Token goodput: " + key)
     else:
@@ -69,8 +114,21 @@ def validate_tokens(steady: dict, form: str) -> list[str]:
                        "avg_in_tok_per_completed_task", "avg_out_tok_per_completed_task",
                        "goodput_task_in_tok_total", "goodput_task_out_tok_total")
         for key in task_fields:
+            cache_unknown = key == "session_cached_tok_total" and (
+                steady.get("sessions_completed", 0) > 0
+                and steady.get("sessions_usage_complete") == steady.get("sessions_completed")
+                and steady.get("sessions_cache_usage_complete") == 0
+                and steady.get("task_cache_usage_complete") is False)
+            if key == "session_cached_tok_total" and cache_unknown:
+                if steady.get(key) is not None:
+                    errors.append("全部完整任务缺缓存明细时，任务缓存必须保持未知")
+                continue
             if not isinstance(steady.get(key), (int, float)) or isinstance(steady.get(key), bool):
                 errors.append("缺完整任务 Token 汇总: " + key)
+        if steady.get("sessions_cache_usage_complete") == steady.get("sessions_completed"):
+            if (not isinstance(steady.get("session_cached_tok_total"), (int, float))
+                    or isinstance(steady.get("session_cached_tok_total"), bool)):
+                errors.append("完整任务缓存明细齐全时必须汇总为数值")
         for field, total in (("goodput_tasks", "goodput_task_in_tok_total"),
                              ("goodput_tasks", "goodput_task_out_tok_total")):
             if steady.get(field) and steady.get(total, 0) <= 0:
@@ -82,8 +140,9 @@ def validate(plan: dict, result: dict) -> list[str]:
     errors = []
     if not str(result.get("status", "")).startswith("completed"):
         errors.append("status != completed")
-    if result.get("concurrency_contract") != CONTRACT:
-        errors.append("旧脚本/未知统计合同，禁止复用")
+    expected_contract = result_contract(plan)
+    if result.get("concurrency_contract") != expected_contract:
+        errors.append("旧脚本/与计划不匹配的统计合同，禁止复用")
     if result.get("sid") != plan.get("sid"):
         errors.append("sid != plan")
     steady = result.get("steady") or {}
@@ -109,7 +168,7 @@ def validate(plan: dict, result: dict) -> list[str]:
             and steady.get("cache_usage_observed_success") == 0
             and steady.get("cache_usage_missing_success") == steady.get("success")):
         errors.append("成功响应 usage 不完整，缓存证据无效")
-    errors.extend(validate_tokens(steady, plan.get("form")))
+    errors.extend(validate_tokens(steady, plan.get("form"), expected_contract))
     if plan.get("form") == "dataset" and steady.get("goodput_output_tok_s") is None:
         errors.append("缺逐请求 SLO goodput")
     if plan.get("form") == "agent":

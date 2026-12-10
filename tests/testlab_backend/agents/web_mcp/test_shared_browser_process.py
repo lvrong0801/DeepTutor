@@ -6,11 +6,13 @@ import os
 import subprocess
 import sys
 from argparse import Namespace
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from deeptutor.testlab_backend.agents.web_mcp import shared_browser
+from scripts import testlab_stack as stack
 
 
 def completed_process(stdout: bytes, returncode: int = 0) -> subprocess.CompletedProcess:
@@ -48,10 +50,12 @@ def test_windows_process_query_isolates_non_utf8_console_diagnostics(monkeypatch
         "created_at": 1795050143.437,
     }
     assert "text" not in observed
-    command = observed["command"]
-    assert command[-1] == "31208"
-    assert "[Console]::OutputEncoding = $OutputEncoding" in command[-2]
-    assert "CreatedAtMs" in command[-2]
+    assert observed["command"][-3:] == ["-NonInteractive", "-Command", "-"]
+    script = observed["input"].decode("utf-8")
+    assert "[Console]::OutputEncoding = $OutputEncoding" in script
+    assert "$args" not in script
+    assert "ProcessId=31208" in script
+    assert "CreatedAtMs" in script
     assert not capsys.readouterr().err
 
 
@@ -60,7 +64,9 @@ def test_invalid_console_output_fails_closed(stdout):
     with patch.object(shared_browser.os, "name", "nt"), patch.object(
         subprocess, "run", return_value=completed_process(stdout),
     ):
-        assert shared_browser.browser_process_facts(31208) is None
+        query = shared_browser._process_query(31208)
+    assert query.facts is None
+    assert query.error == ("invalid_query_output" if stdout else None)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="real Windows PowerShell transport")
@@ -132,13 +138,28 @@ def test_registration_recovery_requires_exact_launch_evidence(monkeypatch, tmp_p
     import datetime as dt
     import re
     created = dt.datetime(2026, 11, 19, 9, 2, 23).timestamp()
-    monkeypatch.setattr(stack, "shared_browser_facts", lambda pid: {"created_at": created})
+    query = shared_browser.ProcessQuery(facts={"created_at": created})
+    monkeypatch.setattr(stack, "browser_root", lambda: tmp_path / "browser")
+    (tmp_path / "browser").mkdir(exist_ok=True)
+    launch_id = "legacy-registration-test"
+    (tmp_path / "browser" / "chrome-launches.jsonl").write_text(json.dumps({
+        "launch_id": launch_id, "phase": "spawned", "pid": 31208,
+        "created_at": created, "executable_path": executable,
+    }) + "\n", encoding="utf-8")
+    monkeypatch.setattr(stack, "shared_browser_process_query", lambda pid: query)
+    monkeypatch.setattr(stack, "shared_browser_facts", lambda pid: dict(query.facts))
+    monkeypatch.setattr(stack, "pid_alive", lambda _pid: True)
+    monkeypatch.setattr(stack, "IS_WINDOWS", True)
     monkeypatch.setattr(stack, "probe_cdp", lambda: {"browser": "Chrome/test"})
     with (
         patch.object(stack, "RUN_DIR", tmp_path / "pids"),
-        patch.object(stack, "read_pid_record", return_value={"pid": 31208, "cmd": command}),
+        patch.object(stack, "read_pid_record", return_value={
+            "pid": 31208, "cmd": command, "created_at": created, "launch_id": launch_id,
+        }),
         patch.object(stack, "write_browser_owner") as write_owner,
-        patch.object(stack, "managed_browser_identity", return_value={"pid": 31208}),
+        patch.object(stack, "managed_browser_identity", return_value={
+            "pid": 31208, "created_at": created, "launch_id": launch_id,
+        }),
         patch.object(stack, "browser_process_matches", return_value=True),
     ):
         matches = list(re.finditer(
@@ -148,8 +169,10 @@ def test_registration_recovery_requires_exact_launch_evidence(monkeypatch, tmp_p
         ))
         assert len(matches) == 1
         assert stack._recover_spawned_chrome(service) is True
-        write_owner.assert_called_once_with(31208)
-        monkeypatch.setattr(stack, "shared_browser_facts", lambda pid: {"created_at": created + 30})
+        write_owner.assert_called_once_with(31208, facts=query.facts, launch_id=launch_id)
+        monkeypatch.setattr(stack, "shared_browser_process_query", lambda pid: SimpleNamespace(
+            error=None, facts={"created_at": created + 30},
+        ))
         assert stack._recover_spawned_chrome(service) is False
 
 
@@ -161,6 +184,11 @@ def test_chrome_selector_preserves_service_and_rejects_rust_viewer(monkeypatch, 
     monkeypatch.setenv("TESTLAB_CHROME_EXECUTABLE", str(executable))
     with pytest.raises(RuntimeError, match="不是 Chrome"):
         stack.find_test_chrome()
+    monkeypatch.delenv("TESTLAB_CHROME_EXECUTABLE")
+    monkeypatch.setattr(stack, "find_test_chrome", lambda: executable)
+    monkeypatch.setattr(stack, "shared_chrome_service", lambda path: stack.Service(
+        "shared_chrome", "test Chrome", 9222, "/json/version", command=[str(path)],
+    ))
 
     monkeypatch.chdir(tmp_path)
     services, keys = stack.selected_services(Namespace(
@@ -181,9 +209,11 @@ def test_unregistered_healthy_cdp_is_never_adopted(monkeypatch):
     with (
         patch.object(stack, "managed_browser_identity", return_value=None),
         patch.object(stack, "read_pid_record", return_value={"pid": 31208}),
+        patch.object(stack, "clear_pid") as clear_record,
         patch.object(stack, "spawn", side_effect=AssertionError("must not open another Chrome")),
         patch.object(stack, "write_browser_owner", side_effect=AssertionError("must not adopt a CDP process")),
+        patch.object(stack, "_recover_spawned_chrome", return_value=False),
     ):
-        monkeypatch.setattr(stack, "_recover_spawned_chrome", lambda service: False)
         with pytest.raises(RuntimeError, match="未核验进程"):
             stack.ensure_shared_chrome_cli()
+    clear_record.assert_not_called()

@@ -90,7 +90,7 @@ def browser_safe(captured):
         "chrome_observations": [{"instance_id": "dedicated-current", "launch_id": "new"}],
         "lazy_launch_verified": True,
         "owner_exists_after": False,
-        "cdp_9222_after": 10061,
+        "cdp_port_after": 10061,
     }
 
 

@@ -1322,6 +1322,80 @@ def test_non_protocol_jsonl_still_reaches_web_driver_final_message(tmp_path, mon
     asyncio.run(exercise())
 
 
+_HANDOFF_RUN_ID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def _submitted_run_result():
+    return {
+        "success": None, "run_id": _HANDOFF_RUN_ID,
+        "identifier": "WTR-TEST-HANDOFF", "status": "running",
+        "execution_started": True,
+    }
+
+
+@pytest.mark.parametrize("wrap", ["dictionary", "mcp_text", "structured_content"])
+def test_web_run_reference_accepts_only_typed_structured_results(wrap):
+    from deeptutor.testlab_backend.agents.web_mcp import dsh_driver_graph as graph
+
+    business = {"success": True, "result": _submitted_run_result()}
+    envelope = {
+        "dictionary": business,
+        "mcp_text": {"content": [{
+            "type": "text", "text": json.dumps(business),
+        }]},
+        "structured_content": {"structuredContent": business},
+    }[wrap]
+    assert graph._web_run_reference(envelope) == _HANDOFF_RUN_ID
+
+
+@pytest.mark.parametrize("value", [
+    "run_id=123e4567-e89b-42d3-a456-426614174000 identifier=WTR-PROSE",
+    {"content": [{"type": "text", "text": "已提交 WTR-FAKE，run_id=123e4567-e89b-42d3-a456-426614174000"}]},
+    {"result": {**_submitted_run_result(), "run_id": "not-a-uuid"}},
+    {"result": {**_submitted_run_result(), "identifier": "OTHER-TEST"}},
+    {"result": {**_submitted_run_result(), "identifier": 123}},
+    {"content": [{"type": "image", "text": json.dumps({"result": _submitted_run_result()})}]},
+])
+def test_web_run_reference_rejects_prose_and_forged_identifiers(value):
+    from deeptutor.testlab_backend.agents.web_mcp import dsh_driver_graph as graph
+
+    assert graph._web_run_reference(value) is None
+
+
+@pytest.mark.asyncio
+async def test_interrupted_status_uses_only_actual_suite_submission_results(monkeypatch):
+    from unittest.mock import AsyncMock
+    from deeptutor.testlab_backend.agents.web_mcp import dsh_driver_graph as graph
+    from deeptutor.testlab_backend.agents.web_mcp.tools import execution_tools
+
+    status = {
+        **_submitted_run_result(), "completed_steps": ["已提交订单套件"],
+        "current_step": "执行订单正向用例", "next_step": "继续查询同一 run_id",
+    }
+    lookup = AsyncMock(return_value=status)
+    monkeypatch.setattr(execution_tools.get_test_execution_status, "coroutine", lookup)
+    submission = {"success": True, "result": _submitted_run_result()}
+    result = await graph._read_interrupted_web_status([
+        {"tool_name": "list_webtest_suite_cases", "result": submission},
+        {"tool_name": "mcp__other__run_webtest_suite", "result": submission},
+        {"tool_name": "mcp__testlab_biz__run_webtest_suite", "result": {
+            "content": [{"type": "text", "text": json.dumps(submission)}],
+        }},
+    ])
+    assert result == status
+    lookup.assert_awaited_once_with(_HANDOFF_RUN_ID, wait_seconds=0)
+
+    lookup.reset_mock()
+    assert await graph._read_interrupted_web_status([
+        {"tool_name": "list_webtest_suite_cases", "result": submission},
+        {"tool_name": "run_webtest_suite", "result": "普通文本中的 WTR-TEST-HANDOFF"},
+        {"tool_name": "run_webtest_suite", "result": {
+            **submission, "result": {**_submitted_run_result(), "run_id": "forged"},
+        }},
+    ]) is None
+    lookup.assert_not_awaited()
+
+
 @pytest.mark.parametrize("driver_kind", ["generic", "web"])
 @pytest.mark.parametrize("scenario", [
     "completed", "dsh_error", "python_error", "cancel", "rounds", "final_only",
@@ -1404,6 +1478,13 @@ def test_runner_capture_finishes_once_for_each_outcome(
             yield
 
         monkeypatch.setattr(shared_browser, "shared_browser_lock", no_browser_lock)
+        from deeptutor.testlab_backend.agents.web_mcp.tools import execution_tools
+        interrupted_status = {
+            **_submitted_run_result(), "completed_steps": ["已读取套件", "已提交后台执行"],
+            "current_step": "后台 pytest 执行中", "next_step": "继续查询同一 run_id",
+        }
+        status_lookup = AsyncMock(return_value=interrupted_status)
+        monkeypatch.setattr(execution_tools.get_test_execution_status, "coroutine", status_lookup)
         spawned = []
 
         class StubExecutor:
@@ -1445,12 +1526,26 @@ def test_runner_capture_finishes_once_for_each_outcome(
                     yield dsh_executor.DshEvent(type="final", text="final-only answer", raw={
                         "reason": {"kind": "completed", "detail": "final metadata"},
                     })
-                elif scenario == "dsh_error":
-                    yield dsh_executor.DshEvent(type="error", error="synthetic dsh error")
-                    yield dsh_executor.DshEvent(type="error", error="dsh exited 1")
-                elif scenario == "python_error":
-                    yield dsh_executor.DshEvent(type="text", text="partial answer")
-                    raise RuntimeError("synthetic stream failure")
+                elif scenario in ("dsh_error", "python_error"):
+                    if scenario == "python_error":
+                        yield dsh_executor.DshEvent(type="text", text="partial answer")
+                    yield dsh_executor.DshEvent(
+                        type="tool_call", tool_name="mcp__testlab_biz__run_webtest_suite",
+                        raw={"callId": "submit-run", "input": {"web_test_id": "web-suite"}},
+                    )
+                    submission = {"success": True, "result": _submitted_run_result()}
+                    result = submission if scenario == "dsh_error" else {
+                        "content": [{"type": "text", "text": json.dumps(submission)}],
+                    }
+                    yield dsh_executor.DshEvent(
+                        type="tool_result", tool_name="mcp__testlab_biz__run_webtest_suite",
+                        raw={"callId": "submit-run", "result": result},
+                    )
+                    if scenario == "dsh_error":
+                        yield dsh_executor.DshEvent(type="error", error="synthetic dsh error")
+                        yield dsh_executor.DshEvent(type="error", error="dsh exited 1")
+                    else:
+                        raise RuntimeError("synthetic stream failure")
                 else:
                     yield dsh_executor.DshEvent(type="text", text="cancelled partial")
                     raise asyncio.CancelledError()
@@ -1513,7 +1608,9 @@ def test_runner_capture_finishes_once_for_each_outcome(
             assert finished == []
             assert len(spawned) == 1
             return
-        if scenario == "python_error":
+        if scenario == "python_error" and driver_kind == "generic":
+            # This task changes only web_agent's interrupted-run handoff, not
+            # the error behavior of unrelated generic agents.
             with pytest.raises(RuntimeError, match="synthetic stream failure"):
                 await invoke()
         elif scenario in ("cancel", "cleanup_capture_cancel"):
@@ -1541,6 +1638,18 @@ def test_runner_capture_finishes_once_for_each_outcome(
                 assert message.additional_kwargs["dsh_meta"]["dsh_terminal_reason"] == {
                     "kind": "completed", "detail": "final metadata",
                 }
+            if driver_kind == "web" and scenario in ("dsh_error", "python_error"):
+                assert "### 本轮未完成：执行链已中止" in message.content
+                assert "已读取套件；已提交后台执行" in message.content
+                assert _HANDOFF_RUN_ID in message.content
+                assert "数据库状态为 `running`" in message.content
+                assert "提交执行不代表测试通过" in message.content
+                assert message.additional_kwargs["dsh_meta"]["dsh_interrupted_run_status"] == interrupted_status
+
+        if scenario in ("dsh_error", "python_error"):
+            assert status_lookup.await_count == (1 if driver_kind == "web" else 0)
+        else:
+            status_lookup.assert_not_awaited()
 
         expected_outcome = {
             "python_error": "error", "dsh_error": "error", "cancel": "cancelled",
@@ -1572,8 +1681,11 @@ def test_runner_capture_finishes_once_for_each_outcome(
             assert completed_capture["tool_calls"] == expected_tools
         if scenario in ("python_error", "cancel", "dsh_error"):
             assert [event.type for event in capture.observed] == [
-                "session", {"python_error": "text", "cancel": "text"}.get(scenario, "error"),
-                *(["error"] if scenario == "dsh_error" else []),
+                "session",
+                *(["text"] if scenario == "python_error" else []),
+                *(["tool_call", "tool_result"] if scenario != "cancel" else []),
+                *(["text"] if scenario == "cancel" else []),
+                *(["error", "error"] if scenario == "dsh_error" else []),
             ]
         if scenario in ("capture_finish_failure", "capture_finish_after_cancel", "secret_cleanup_failure"):
             target = "synthetic capture finish failure" if "capture_finish" in scenario else "synthetic secret cleanup failure"
@@ -1584,6 +1696,8 @@ def test_runner_capture_finishes_once_for_each_outcome(
             assert len(records) == 1, f"清理异常必须只由 Driver 记录一次: {target}"
         if scenario == "python_error":
             assert completed_capture["error"] == "synthetic stream failure"
+            if driver_kind == "web":
+                assert message.additional_kwargs["dsh_meta"]["dsh_error"] == completed_capture["error"]
         elif scenario == "dsh_error":
             assert completed_capture["error"] == "synthetic dsh error\ndsh exited 1"
             assert message.additional_kwargs["dsh_meta"]["dsh_error"] == completed_capture["error"]

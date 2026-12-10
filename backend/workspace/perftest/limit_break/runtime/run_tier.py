@@ -23,6 +23,20 @@ HERE = Path(__file__).resolve().parent
 TIER_RUNNER = HERE / "tier_runner.py"
 
 
+def _result_contract(plan: dict) -> str:
+    return "goodput-v2" if plan.get("exploration_mode") == "capacity_scan" else "goodput-v1"
+
+
+def _annotate_execution(path: Path, plan: dict) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["reverify_attempt"] = 1 if plan.get("reverify_attempt") else 0
+    if data["reverify_attempt"]:
+        data["isolated_reverify"] = True
+    temporary = path.with_suffix(".pending")
+    temporary.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    temporary.replace(path)
+
+
 def _agent_runner() -> Path:
     for p in (HERE / "agent_runner.py",
               HERE.parent / "agent" / "agent_runner.py",
@@ -61,7 +75,19 @@ def old_percentile(rows: list[dict], key: str, p: float):
 
 
 def _merge_shards(tier_dir: Path, conc: int, concurrency_parts: list[int],
-                  result_paths: list[Path] | None = None) -> dict:
+                  result_paths: list[Path] | None = None, plan: dict | None = None) -> dict:
+    if plan is None:
+        # Legacy raw-merge fixtures contain no formal plan. Their narrow identity
+        # still comes from the first shard; production dispatch always passes it.
+        first_path = (result_paths[0] if result_paths is not None
+                      else tier_dir / f"c{concurrency_parts[0]}.k0.json")
+        first = json.loads(first_path.read_text(encoding="utf-8"))
+        plan = {"sid": first.get("sid") or tier_dir.name,
+                "model": first.get("model") or "offline-fixture-model",
+                "exploration_mode": first.get("exploration_mode")}
+    # All production callers supply an explicit plan/model identity; never use module globals.
+    if not plan or "sid" not in plan or "model" not in plan:
+        raise ValueError("shard merge requires an explicit plan and model identity")
     n_shards = len(concurrency_parts)
     if sum(concurrency_parts) != conc:
         raise ValueError(f"分片并发 {concurrency_parts} 总和 != {conc}")
@@ -106,9 +132,10 @@ def _merge_shards(tier_dir: Path, conc: int, concurrency_parts: list[int],
     # 全部实际子进程的同一 SID，不用分片并发值拼造目录名。
     sid = tier_dir.name
     merged = {
-        "sid": sid,
+        "sid": plan["sid"],
         "concurrency": conc,
-        "concurrency_contract": "goodput-v1",
+        "concurrency_contract": _result_contract(plan),
+        "model": plan["model"],
         "status": "completed",
         "multi_key": {"shards": n_shards, "ok_shards": len(ok),
                       "total_shards": n_shards},
@@ -180,6 +207,9 @@ def _merge_shards(tier_dir: Path, conc: int, concurrency_parts: list[int],
     merged["multi_key"]["shard_map"] = shard_map
     merged["shard_provenance"] = "run_tier_dispatch_registry_v1"
     merged["raw_result_files"] = raw_result_files
+    merged["reverify_attempt"] = 1 if plan.get("reverify_attempt") else 0
+    if merged["reverify_attempt"]:
+        merged["isolated_reverify"] = True
     return merged
 
 
@@ -318,7 +348,7 @@ def _merge_legacy_key_shards(plan: dict, conc: int) -> int:
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
         if (data.get("sid") != plan["sid"] or data.get("form") != plan.get("form")
-                or data.get("concurrency_contract") != "goodput-v1"
+                or data.get("concurrency_contract") != _result_contract(plan)
                 or not str(data.get("status", "")).startswith("completed")):
             raise RuntimeError(f"原始分片模型/SID 混用: {path.name}")
         if int(data.get("concurrency") or 0) != int(match[1]):
@@ -330,7 +360,7 @@ def _merge_legacy_key_shards(plan: dict, conc: int) -> int:
     if sum(concurrency_parts) != conc:
         raise RuntimeError(f"旧分片原始并发总和={sum(concurrency_parts)} != c{conc}")
     merged = _merge_shards(tier, conc, concurrency_parts,
-                           result_paths=[row[1] for row in rows])
+                           result_paths=[row[1] for row in rows], plan=plan)
     # 原始墙钟最早起点供 epoch 时间映射；monotonic 不绝不能送 Grafana。
     wall_t0 = min(r[2]["t_start"] for r in rows
                   if isinstance(r[2].get("t_start"), (int, float)))
@@ -348,6 +378,7 @@ def _merge_legacy_key_shards(plan: dict, conc: int) -> int:
     merged["multi_key"]["shard_map"] = merged["shards"]
     path = _tier_json(plan, conc)
     path.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
+    _annotate_execution(path, plan)
     print("[run_tier] recovered same-SID legacy shards ->", path, flush=True)
     return 0
 
@@ -430,14 +461,122 @@ def main() -> int:
         return 2
     plan_path, conc = sys.argv[1], int(sys.argv[2])
     tag = sys.argv[3] if len(sys.argv) > 3 else ""
+
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
     runner = plan.get("runner") or "sweep"
+    child_env = dict(os.environ, TIER_DISPATCHER_PID=str(os.getpid()))
+    queue_pid = os.environ.get("TIER_QUEUE_PID")
+    if queue_pid is not None and (not queue_pid.isdigit() or int(queue_pid) <= 0):
+        raise RuntimeError("TIER_QUEUE_PID 必须是核验过的数字 PID")
+    dispatch_path = Path(os.environ["TIER_DISPATCH_RECEIPT"]) if os.environ.get(
+        "TIER_DISPATCH_RECEIPT") else None
+    dispatch_pending = dispatch_path.with_name(dispatch_path.name + ".pending") if dispatch_path else None
+    if dispatch_path is not None and not dispatch_path.is_file():
+        if not (conc == 512 and plan.get("rerun_evidence")
+                and plan.get("sid") == "S-DS-WATER_DS-LIMIT"
+                and dispatch_path.name == ".c512.dispatcher.ready"
+                and dispatch_pending.is_file() and not dispatch_pending.is_symlink()):
+            raise RuntimeError("缺外层队列写入的数字 PID 核验回执，禁止启动负载")
+    for key in list(child_env):
+        if key.startswith("TIER_RERUN_OVERRIDE_"):
+            del child_env[key]
+    keys_for_shard = plan.get("api_keys") or []
+    per_key = int(plan.get("per_key_limit") or 0)
+    shard_count = (min(len(keys_for_shard), -(-conc // per_key))
+                   if keys_for_shard and per_key and conc > per_key else 1)
+    if plan.get("rerun_evidence"):
+        if os.environ.get("TIER_RERUN_OVERRIDE") is not None:
+            raise RuntimeError("只允许分发器创建重跑临时令牌，禁止从环境继承")
+        # 临时令牌只能由外层队列从已验证计划签发；不接受 OFFLINE 夹具、
+        # 任意 run_id 或跨过归档预检直接调用分发器来发动模型负载。
+        import re
+        run_id = str(plan.get("run_id") or "")
+        sid = str(plan.get("sid") or "")
+        registry = dispatch_path.with_name(f"c{conc}.dispatch_rerun.json") if dispatch_path else None
+        receipt_pending = dispatch_path.with_name(dispatch_path.name + ".pending") if dispatch_path else None
+        if (conc != 512 or sid != "S-DS-WATER_DS-LIMIT" or runner != "sweep"
+                or plan.get("form") != "dataset"
+                or plan.get("model") != "Deepseek-V4.1-Flash"
+                or plan["outputs_dir"] != str(dispatch_path.parent.parent if dispatch_path else "")
+                or dispatch_path is None or dispatch_path.name != f".c{conc}.dispatcher.ready"
+                or queue_pid != str(os.getppid())
+                or receipt_pending is None or not receipt_pending.is_file()
+                or dispatch_path.exists()
+                or receipt_pending.read_text(encoding="ascii") != "queue-pid-verified\n"
+                or re.fullmatch(r"ds-c512-rerun-[0-9]{8}T[0-9]{12}-[0-9]+-[0-9]+", run_id) is None
+                or re.fullmatch(r"[0-9a-f]{64}", str(plan["rerun_evidence"].get("manifest_sha256") or "")) is None
+                or Path(__file__).resolve() != (Path(plan["outputs_dir"]).parent / "bin" / "run_tier.py").resolve()
+                or Path(plan_path).resolve() != Path(plan["rerun_evidence"].get("queue_plan_path") or "not-a-plan").resolve()
+                or queue_pid is None or not queue_pid.isdigit() or int(queue_pid) <= 0
+                or Path(f"/proc/{queue_pid}").is_dir() is False
+                or registry is None):
+            raise RuntimeError("归档重跑必须由真实外层队列签发已绑定执行令牌，禁止独立发车")
+        expected_token = f"archive-rerun-v1:{conc}:{sid}:{run_id}:{plan['rerun_evidence']['manifest_sha256']}"
+        if plan["rerun_evidence"].get("execution_token") != expected_token:
+            raise RuntimeError("归档重跑授权的执行令牌不匹配")
+        from archive_interrupted_exact_tier import validate_archive
+        manifest_rel = str(plan["rerun_evidence"].get("manifest") or "")
+        manifest = Path(plan["outputs_dir"]) / manifest_rel
+        stored_manifest = json.loads(manifest.read_text(encoding="utf-8")) if (
+            manifest_rel.startswith("evidence_archive/") and ".." not in Path(manifest_rel).parts
+            and manifest.is_file()) else {}
+        if (not stored_manifest
+                or plan["rerun_evidence"].get("manifest_path") != manifest_rel
+                or plan["rerun_evidence"].get("manifest_sha256") != __import__("hashlib").sha256(manifest.read_bytes()).hexdigest()
+                or plan["rerun_evidence"].get("archive_artifact_sha256") != plan["rerun_evidence"]["manifest_sha256"]
+                or plan["rerun_evidence"].get("manifest_sid") != stored_manifest["sid"]
+                or plan["rerun_evidence"].get("manifest_concurrency") != stored_manifest["concurrency"]
+                or plan["rerun_evidence"].get("manifest_queue_returncode") != stored_manifest["queue_returncode"]
+                or not validate_archive(manifest, expected_sid=sid, expected_conc=conc)):
+            raise RuntimeError("归档重跑的原始证据校验失败")
+        from archive_interrupted_exact_tier import ROOT as ARCHIVE_ROOT, SID as ARCHIVE_SID
+        if (sid != ARCHIVE_SID or Path(plan["outputs_dir"]).resolve() != ARCHIVE_ROOT
+                or plan["rerun_evidence"].get("queue_root_realpath") != str(ARCHIVE_ROOT)):
+            raise RuntimeError("重跑计划输出目录未绑定归档器的既定 DS 结果根")
+        from authorize_archived_c512_rerun import live_ds_queue
+        queue = live_ds_queue(ARCHIVE_ROOT)
+        evidence = plan["rerun_evidence"]
+        if (any(evidence.get(key) != value for key, value in queue.items())
+                or evidence.get("authorized_concurrency") != conc
+                or queue["queue_env_marker"] != str(dispatch_path.resolve())
+                or evidence.get("authorization_basis") != "user_explicit_rerun_2026-11-19"):
+            raise RuntimeError("外层队列身份、脚本、计划、启动代次或授权 basis 与签发证据不一致")
+        # 登记在正常分发时一次性产生，不能要求它先于本次分发存在。
+        # 已在执行的旧登记或重放旧计划都必须停在首条负载命令之前。
+        pending = registry.with_suffix(".pending")
+        if registry.exists() or pending.exists():
+            raise RuntimeError("本档已有重跑登记，禁止复用旧令牌或重复发车")
+        pending.write_text(json.dumps({
+            "schema": "archive-rerun-dispatch-v1", "sid": sid, "concurrency": conc,
+            "run_id": run_id, "queue": dict(queue),
+            "dispatcher_pid": os.getpid(), "manifest_sha256": plan["rerun_evidence"]["manifest_sha256"],
+        }, ensure_ascii=False), encoding="utf-8")
+        os.replace(pending, registry)
+        base, r = divmod(conc, shard_count)
+        partitions = [base + (1 if i < r else 0) for i in range(shard_count)]
+        for pc_index, pc in enumerate(partitions):
+            suffix_for_shard = (f".k{pc_index}" if len(partitions) > 1 else "")
+            child_env[f"TIER_RERUN_OVERRIDE_{pc_index}"] = f"{plan.get('run_id')}:{plan['sid']}:{pc}:{suffix_for_shard}"
+        if shard_count == 1:
+            child_env["TIER_RERUN_OVERRIDE"] = f"{plan.get('run_id')}:{plan['sid']}:{conc}:".format()
+    print(f"[dispatch]+ sid={plan['sid']} c{conc} dispatcher_pid={os.getpid()} "
+          f"queue_pid={queue_pid or 'unknown'}", flush=True)
+    if plan.get("rerun_evidence"):
+        # 只有本次真实分发已经建立原子登记后，才发布消费回执给外层核验。
+        # 文件不存在或正式 ready 残留都会在上述 full gate 停下。
+        os.replace(receipt_pending, dispatch_path)
+        if dispatch_path.read_text(encoding="ascii") != "queue-pid-verified\n":
+            raise RuntimeError("归档重跑的分发回执发布后回读失败")
+    elif dispatch_path:
+        dispatch_path.write_text("ready\n", encoding="ascii")
 
     if runner == "agent":
         cmd = [sys.executable, str(_agent_runner()), plan_path, str(conc)]
         print(f"[run_tier] agent dispatch c{conc}", flush=True)
-        rc = subprocess.run(cmd).returncode
+        rc = subprocess.run(cmd, env=child_env).returncode
         path = _tier_json(plan, conc, agent=True)
+        if rc == 0 and path.is_file():
+            _annotate_execution(path, plan)
         if rc == 0 and _need_fallback(plan, path, conc):
             all_keys = plan.get("api_keys_all") or []
             fb = plan.get("fallback") or {}
@@ -447,12 +586,14 @@ def main() -> int:
                   flush=True)
             try:
                 rc = subprocess.run(
-                    [sys.executable, str(_agent_runner()), str(tmp), str(conc)]).returncode
+                    [sys.executable, str(_agent_runner()), str(tmp), str(conc)],
+                    env=child_env).returncode
                 if rc == 0:
                     result_path = _tier_json(json.loads(tmp.read_text(encoding="utf-8")), conc, agent=True)
                     result = json.loads(result_path.read_text(encoding="utf-8"))
                     result["fallback"] = {"mode": "multi_key", "reason": "明确429/配额证据", "keys": len(keys_use)}
                     path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+                    _annotate_execution(path, plan)
                     # agent_runner 的逐请求审计在隔离目录；生成 manifest 方便拉回.
                     manifest = result_path.parent / "fallback_manifest.json"
                     manifest.write_text(json.dumps({"original": str(path), "audit_file": result.get("audit_file"),
@@ -468,10 +609,13 @@ def main() -> int:
     if keys and per_key and conc > per_key:
         n_split = min(len(keys), -(-conc // per_key))
     if n_split <= 1:
+        _dispatch_registry(plan, conc, [conc])
         cmd = [sys.executable, str(TIER_RUNNER), plan_path, str(conc), tag]
         print(f"[run_tier] sweep single-key c{conc}", flush=True)
-        rc = subprocess.run(cmd).returncode
+        rc = subprocess.run(cmd, env=child_env).returncode
         path = _tier_json(plan, conc)
+        if rc == 0 and path.is_file():
+            _annotate_execution(path, plan)
         if rc == 0 and not path.is_file():
             legacy = list(path.parent.glob(f"c{conc}.k*.json"))
             current = path.with_name(f"c{conc}.k0.json")
@@ -481,7 +625,7 @@ def main() -> int:
                 result = json.loads(current.read_text(encoding="utf-8"))
                 if (result.get("sid") != plan["sid"] or int(result.get("concurrency", -1)) != conc
                         or result.get("form") != "dataset"
-                        or result.get("concurrency_contract") != "goodput-v1"
+                        or result.get("concurrency_contract") != _result_contract(plan)
                         or not str(result.get("status", "")).startswith("completed")):
                     raise RuntimeError("本档单 worker 的模型/SID/并发或完成状态不一致")
                 _exact_db(path.parent, plan["sid"], conc)
@@ -504,7 +648,7 @@ def main() -> int:
             try:
                 procs = []
                 for i, pc in enumerate(parts):
-                    env = dict(os.environ, TIER_KEY_IDX=str(i))
+                    env = dict(child_env, TIER_KEY_IDX=str(i), TIER_MULTI_WORKER="1")
                     procs.append(subprocess.Popen(
                         [sys.executable, str(TIER_RUNNER), str(tmp), str(pc), tag],
                         env=env))
@@ -514,13 +658,14 @@ def main() -> int:
                 if frc == 0:
                     tier_dir = Path(plan["outputs_dir"]) / plan["sid"]
                     retry_dir = tier_dir.parent / f"{plan['sid']}_fallback_c{conc}"
-                    merged = _merge_shards(retry_dir, conc, parts)
+                    merged = _merge_shards(retry_dir, conc, parts, plan=plan)
                     merged["fallback"] = {"mode": "multi_key",
                                           "reason": "明确429/配额证据",
                                           "keys": n2}
                     out = tier_dir / f"c{conc}.json"
                     out.write_text(json.dumps(merged, ensure_ascii=False, indent=1),
                                    encoding="utf-8")
+                    _annotate_execution(out, plan)
                     print(f"[run_tier] fallback merged -> {out}", flush=True)
                     return 0
             except Exception as exc:
@@ -536,7 +681,9 @@ def main() -> int:
     _dispatch_registry(plan, conc, parts)
     procs = []
     for i, pc in enumerate(parts):
-        env = dict(os.environ, TIER_KEY_IDX=str(i))
+        env = dict(child_env, TIER_KEY_IDX=str(i), TIER_MULTI_WORKER="1")
+        if plan.get("rerun_evidence"):
+            env["TIER_RERUN_OVERRIDE"] = env[f"TIER_RERUN_OVERRIDE_{i}"]
         procs.append(subprocess.Popen(
             [sys.executable, str(TIER_RUNNER), plan_path, str(pc), tag],
             env=env))
@@ -547,9 +694,10 @@ def main() -> int:
         return rc
 
     tier_dir = Path(plan["outputs_dir"]) / plan["sid"]
-    merged = _merge_shards(tier_dir, conc, parts)
+    merged = _merge_shards(tier_dir, conc, parts, plan=plan)
     out = tier_dir / f"c{conc}.json"
     out.write_text(json.dumps(merged, ensure_ascii=False, indent=1), encoding="utf-8")
+    _annotate_execution(out, plan)
     print("[run_tier] merged ->", out, flush=True)
     return 0
 

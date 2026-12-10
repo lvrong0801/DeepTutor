@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import runpy
+import shutil
 import site
 import sys
 
@@ -35,8 +36,68 @@ def source_python(project_root: Path) -> tuple[Path, list[Path]]:
 
 
 def configure_source_runtime(env: dict[str, str], project_root: Path) -> None:
-    """Preserve the project root, venv packages, and caller's PYTHONPATH."""
-    _, dependency_dirs = source_python(project_root)
+    """Preserve the project root, venv packages, and caller's PYTHONPATH.
+
+    Actual base Python also belongs on subprocess PATH: otherwise a running
+    source service can create its first child, but that child cannot create
+    report helpers or other grandchildren when the base interpreter is absent
+    from the host PATH. Do not bypass the venv dependency initialization.
+    """
+    interpreter, dependency_dirs = source_python(project_root)
+    path_entries = [str(interpreter.parent)]
+    inherited_path = env.get("PATH", "").strip()
+    if inherited_path:
+        path_entries.extend(inherited_path.split(os.pathsep))
+    if os.name == "nt":
+        # Visible browser MCP servers receive an explicitly minimal environment,
+        # not the host's PATH. Keep the built-in Windows tools available to
+        # their probe grandchildren without adding user-specific directories.
+        windows = Path(
+            env.get("SystemRoot") or env.get("SYSTEMROOT")
+            or os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT")
+            or r"C:\Windows"
+        )
+        env.setdefault("SystemRoot", str(windows))
+        # Browser IPC clients resolve their existing executable and settings
+        # with Path.home(). A minimal stdio environment must retain Windows'
+        # standard profile location, just as a normal child process would.
+        # No new home is selected and no account data is read or replaced.
+        for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+            value = env.get(name) or os.environ.get(name)
+            if value:
+                env[name] = value
+        # BrowserSkill's user-local CLI is required by the lazy browser lease,
+        # not only by the daemon probe. An absent or explicit empty PATH is a
+        # minimal child; otherwise preserve all caller-supplied directories
+        # unchanged. Never install, change BSK_HOME or launch a desktop app.
+        if not inherited_path:
+            discovered = shutil.which("bsk") or shutil.which("bsk.exe")
+            if discovered:
+                path_entries.append(str(Path(discovered).resolve().parent))
+            else:
+                for name in ("USERPROFILE", "LOCALAPPDATA", "HOME"):
+                    profile = env.get(name) or os.environ.get(name)
+                    if not profile:
+                        continue
+                    directory = Path(profile) / ".local" / "bin"
+                    if any((directory / executable).is_file()
+                           for executable in ("bsk.exe", "bsk", "bsk.cmd")):
+                        path_entries.append(str(directory))
+                        break
+        if env.get("USERPROFILE"):
+            env.setdefault("HOME", env["USERPROFILE"])
+        path_entries.extend((
+            str(windows / "System32"),
+            str(windows / "System32" / "WindowsPowerShell" / "v1.0"),
+        ))
+    unique_entries: list[str] = []
+    seen = set()
+    for entry in path_entries:
+        key = entry.casefold() if os.name == "nt" else entry
+        if key not in seen:
+            seen.add(key)
+            unique_entries.append(entry)
+    env["PATH"] = os.pathsep.join(unique_entries)
     paths = [str(project_root), *(str(path) for path in dependency_dirs)]
     inherited = env.get("PYTHONPATH", "").strip()
     if inherited:

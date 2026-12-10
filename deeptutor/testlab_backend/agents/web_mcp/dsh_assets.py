@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -40,6 +41,8 @@ RUNTIME_ROOT = REPO_ROOT / "data" / "dsh_runtime"
 KIMI_BASE_URL_DEFAULT = "http://39.107.51.102:50002/v1"
 GUARD_PLUGIN = Path(__file__).with_name("dsh_tool_guard.js")
 PLATFORM_TOOL_BRIDGE = REPO_ROOT / "deeptutor" / "testlab_backend" / "agents" / "mcp" / "testlab_platform_mcp.py"
+SKILL_EVOLVER_TOOL_BRIDGE = REPO_ROOT / "deeptutor" / "testlab_backend" / "agents" / "mcp" / "skill_evolver_mcp.py"
+SKILL_EVOLVER_SOURCE = REPO_ROOT / "deeptutor" / "testlab_backend" / "assets" / "skills"
 _BROWSER_EXECUTION_MODE = "web_execution_mode"
 _VISIBLE_BROWSER_MODE = "headful"
 _SECRET_FIELD_NAMES = set(SECRET_ALIASES)
@@ -47,6 +50,11 @@ _SECRET_ALIASES = SECRET_ALIASES
 _BROWSER_SECRET_VALUES = "_browser_sensitive_values"
 _BROWSER_AUTH_FIELDS = {"password", "passwd", "pwd", "密码"}
 _BROWSER_PRIVATE_GENERATION = "_browser_private_generation"
+_DSH_LEARNING_LOOP_RULE = LEARNING_LOOP_RULE.replace(
+    "若是现有技能范畴,用 `edit_file` 更新对应 `/skills/*/SKILL.md`",
+    "若是现有技能范畴,通过受控 `mcp__skill_evolver__stage_skill_proposal` 生成候选；"
+    "禁止直接修改 live `/skills/*/SKILL.md`",
+)
 
 
 def _tool_bridge_command(arguments: list[str]) -> tuple[str, list[str]]:
@@ -87,11 +95,43 @@ _Dumper.add_representer(
     _JsExpression,
     lambda dumper, value: dumper.represent_scalar("tag:yaml.org,2002:js", str(value)),
 )
+from deeptutor.testlab_backend.provider.agent_contracts import TrustedJsExpression
+
+_Dumper.add_multi_representer(
+    TrustedJsExpression,
+    lambda dumper, value: dumper.represent_scalar("tag:yaml.org,2002:js", str(value)),
+)
 
 
 def _env_name(slug: str, name: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_]", "_", f"{slug}_{name}").upper()
     return f"TESTLAB_BOUND_{safe}"
+
+
+@dataclass(frozen=True)
+class DshRunControl:
+    """可信后端构造的单次运行控制；不接受模型 metadata 中的路径。"""
+
+    origin: str = "production"
+    skill_variant: str = "live"
+    learning_enabled: bool = True
+    use_business_tools: bool = True
+    # Empty retains the production registry. Evaluation entries use the raw
+    # "server__tool" spelling, never a model-visible fully-qualified alias.
+    # Repeated entries select tools on one server without broadening its scope.
+    business_mcp_allowlist: tuple[str, ...] = ()
+    # 快照根下保持原技能 group 目录名，例如 <root>/chat、<root>/web_mcp。
+    skills_snapshot_root: Optional[Path] = None
+    # 仅供可信后端回放注入隔离主目录和工作区；普通生产保持 None。
+    session_home: Optional[Path] = None
+    workspace_root: Optional[Path] = None
+    # Only a trusted backend may bind an API execution target. It is never read
+    # from user text, request metadata or a chosen base_url.
+    api_binding_file: Optional[Path] = None
+    app_binding_file: Optional[Path] = None
+    infra_binding_file: Optional[Path] = None
+    perf_binding_file: Optional[Path] = None
+    scheduler_binding_file: Optional[Path] = None
 
 
 @dataclass
@@ -110,6 +150,8 @@ class DshAgentAssets:
     workspace_ws_root: Optional[Path] = None
     extra_mcp_servers: list[dict] = field(default_factory=list)
     extra_patch_lines: list[str] = field(default_factory=list)
+    extra_patch_rows: list[dict] = field(default_factory=list)
+    replace_testcase_crud: bool = False
     enable_playwright_mcp: bool = True
     inherit_mcp_bindings: bool = False
     enable_tool_guards: bool = False
@@ -130,16 +172,27 @@ class DshAgentAssets:
             return self.prompt_base_file.read_text(encoding="utf-8").strip()
         raise FileNotFoundError(f"agent={self.agent_slug} 没有可用的原提示词")
 
-    def derived_prompt_path(self, thread_id: str) -> Path:
-        return RUNTIME_ROOT / thread_id / "agent_prompt.txt"
+    def derived_prompt_path(self, thread_id: str, execution_root: Optional[Path] = None) -> Path:
+        root = execution_root if execution_root is not None else RUNTIME_ROOT / thread_id
+        return root / "agent_prompt.txt"
 
-    def patch_path(self, thread_id: str) -> Path:
-        return RUNTIME_ROOT / thread_id / "cordis.patch.yml"
+    def patch_path(self, thread_id: str, execution_root: Optional[Path] = None) -> Path:
+        root = execution_root if execution_root is not None else RUNTIME_ROOT / thread_id
+        return root / "cordis.patch.yml"
 
 
-def _guard_payload_for_assets(assets: DshAgentAssets) -> dict[str, int]:
-    """工具调用总量兜底；保留 dsh 适配器原有的针对性防循环限制。"""
-    return {"maxCallsPerTurn": assets.max_calls_per_turn}
+def _guard_payload_for_assets(
+    assets: DshAgentAssets, runtime_context: dict | None = None,
+) -> dict[str, int | bool]:
+    """数量兜底与 Web 浏览器选择；未绑定 BrowserSkill 时保留互补入口。"""
+    payload: dict[str, int | bool] = {"maxCallsPerTurn": assets.max_calls_per_turn}
+    if assets.agent_slug == "web_agent" and any(
+        server.get("name") in {"browserskill", "bsk"} for server in _copy_servers(assets)
+    ):
+        payload["requireBrowserSkillFirst"] = True
+        # Both exploration and protected form values stay in the BrowserSkill
+        # proxy. No second browser participates in the login workflow.
+    return payload
 
 
 def _list_skill_names(skills_dirs: list[Path]) -> list[str]:
@@ -168,8 +221,22 @@ def build_runtime_context_prompt(context: dict[str, str]) -> str:
     return ContextInjectionMiddleware(extra_notes=notes).build_context_info(runtime)
 
 
-def _platform_prompt(assets: DshAgentAssets, enable_rag: bool, _runtime_context: Optional[dict[str, str]] = None) -> str:
+def _platform_prompt(
+    assets: DshAgentAssets, enable_rag: bool,
+    _runtime_context: Optional[dict[str, str]] = None, code_edit_enabled: bool = True,
+) -> str:
+    _runtime_context = _runtime_context or {}
     lines = ["", "## dsh 能力适配（与原 agent 同源）", ""]
+    if code_edit_enabled:
+        lines.append(
+            "你可以修复当前模块的代码：先 `mcp__testlab_platform__code_edit_scope` 查看范围，"
+            "再 `mcp__testlab_platform__code_read_file` 读取目标，修改已有文件必须用 "
+            "`mcp__testlab_platform__code_edit_file` 唯一匹配替换；新文件用 "
+            "`mcp__testlab_platform__code_create_file`，禁止覆盖已有文件。这些工具使用 "
+            "`code_edit_scope` 返回的项目相对路径或范围根内的短路径。"
+            "例如 web_agent 的 `backend/workspace/webtest/conftest.py` 与 `deeptutor/testlab_backend/services/webtest_workspace.py`。用户授权的是模块代码，"
+            "不得扩大范围、写凭据或其他模块；通用 shell/edit_file 仍禁用。修改后说明验证结果，不能只给建议。"
+        )
     if assets.memory_ws_root:
         lines.append(
             "用 `mcp__testlab_platform__edit_file` 更新 `<agent_memory>` 对应的 "
@@ -189,11 +256,41 @@ def _platform_prompt(assets: DshAgentAssets, enable_rag: bool, _runtime_context:
             "`<服务slug>__<原工具名>`。例如 `mcp__playwright__browser_navigate` 就是原 "
             "`playwright__browser_navigate`。只使用实际工具目录中已加载的工具。"
         )
+    api_candidate = _runtime_context.get("api_execution_candidate")
+    if assets.agent_slug == "api_agent" and _runtime_context.get("api_execution_bound") is True and isinstance(api_candidate, dict):
+        lines.append(
+            "本轮只能执行 Host 已批准的场景，不得从自然语言猜测新资源。调用原 "
+            "`mcp__testlab_api__execute_scenario` 时，必须原样传入 "
+            f"`scenario_id=\"{api_candidate['scenario_id']}\"`、`base_url=\"{api_candidate['base_url']}\"`，"
+            "不得以空 base_url 或其他环境地址替代。`variables` 仅使用当前用户明确要求且不新增密钥的运行变量。"
+        )
+    if assets.agent_slug == "infra_agent" and _runtime_context.get("infra_execution_bound") is True:
+        lines.append(
+            "本轮已绑定一个项目的只读 SQLite 目标。调用原 `mcp__testlab_infra__run_sql_query` 时，"
+            f"原样传入 `project_identifier=\"{_runtime_context.get('project_identifier')}\"` 和 "
+            f"`target_name=\"{_runtime_context.get('infra_target_name')}\"`，只允许明确的 SELECT/EXPLAIN 与 `write=false`。"
+            "不得换目标、不得写入、不得通过自然语言指定其他数据库文件。"
+        )
+    if assets.agent_slug == "android_agent" and _runtime_context.get("android_execution_bound") is True:
+        lines.append(
+            "本轮已绑定一个数据库 Android 场景。执行时调用原 `mcp__testlab_android__execute_android_scenario`，"
+            f"原样传入 `project_identifier=\"{_runtime_context.get('project_identifier')}\"`、`scenario_id=\"{_runtime_context.get('scenario_id')}\"`"
+            f"以及已授权的 `device_id=\"{_runtime_context.get('device_id')}\"`。"
+            "不要把附件对象名当本地文件路径，不要调用低层脚本工具绕过父运行；最终只以 AndroidTestRun 的状态与真实用例计数汇报。"
+        )
+    if assets.agent_slug == "scheduler_agent" and _runtime_context.get("scheduler_execution_bound") is True:
+        lines.append(
+            "本轮 Host 仅批准立即执行下述已有任务；不得将用户自然语言中的其他任务 ID 当作替代授权。"
+            f"调用原 `mcp__testlab_scheduler__run_task_now` 时，原样传入 `project_identifier=\"{_runtime_context.get('project_identifier')}\"`、"
+            f"`task_id=\"{_runtime_context.get('schedule_id')}\"`。工具返回的‘已触发’不等于执行已通过，"
+            "最终只以原 `mcp__testlab_scheduler__list_task_runs` 查询到的 ScheduledTaskRun 状态与 summary 为准。"
+            "禁止按运行时长终止实际测试进程。"
+        )
     if assets.agent_slug == "web_agent":
         if _runtime_context.get(_BROWSER_EXECUTION_MODE) == _VISIBLE_BROWSER_MODE:
             lines.append(
-                "本次由 BrowserSkill 与 Playwright 共用平台专用 Chrome。先在 Playwright 的 "
-                "本会话任务 tab 中登录目标站点，再让 BrowserSkill 使用同一 profile 的登录态，"
+                "本次由 BrowserSkill 优先探索，Playwright 仅在通道级不可用时互补。"
+                "在同一个 BrowserSkill 会话内完成导航、sync、登录核验和探索；不让另一类工具接管登录，"
                 "各自只操作本会话创建的任务 tab，不借用或破坏用户/其他会话 tab。"
                 "常规页面操作直接执行，不主动请求人工帮助；只有验证码、OTP、扫码、真实支付确认"
                 "或明确无法自助恢复的错误才停下报告，不绕过扩展的安全确认。"
@@ -208,13 +305,19 @@ def _platform_prompt(assets: DshAgentAssets, enable_rag: bool, _runtime_context:
                 f"{_runtime_context.get('browser_auth_row', '0')} 行；不要在多个角色间自行更换账号。"
                 "登录后必须另取页面快照验证落地页及当前角色，不得以点击登录代替登录成功。"
             )
+        else:
+            lines.append(
+                "本次未绑定 browser_auth_dataset：不要假定 TESTLAB_DATA_* 可用或猜账号。"
+                "先复用专用 profile 的有效登录态；若需登录，必须通过可信场景/数据入口唯一确定绑定，否则明确报告缺口。"
+            )
         lines.append(
-            "账号密码由可信后端解析，禁止查询、猜测或输出真实密码。需要登录时先调用对应 Web 数据集的"
-            "读取工具获取公开账号与密码别名，再在 **Playwright** 的登录表单中使用 "
-            "`TESTLAB_DATA_PASSWORD`；该别名只对 Playwright 子进程解析，BrowserSkill 无法解析它，"
-            "因此不要把别名字符串填入 BrowserSkill。登录成功后 BrowserSkill 复用同一 Chrome 登录态；"
-            "不得回显密码、Cookie、Token 或读取环境。正式脚本继续 runtime_get 并在登录场景标明"
-            "FLOW=token_factory 时使用 utils.auth_state.TOKEN_FACTORY_LOGIN + cached_login_state。"
+            "账号密码由可信后端解析，禁止查询、猜测或输出真实值。已有登录态先复用；需要登录时，"
+            "在当前 BrowserSkill 会话把 TESTLAB_DATA_USERNAME 和 TESTLAB_DATA_PASSWORD 作为 fill 的 value，"
+            "由代理进程私密替换。不要把别名提交给业务接口、写入正式脚本或切换到另一浏览器。"
+            "登录成功后必须 sync 检查实际业务内容、URL 与角色；验证码、OTP 或安全确认明确停下报告。"
+            "不得回显密码、Cookie、Token 或读取环境。"
+            "正式脚本继续 runtime_get 并在登录场景标明 FLOW=token_factory 时复用 "
+            "utils.auth_state.TOKEN_FACTORY_LOGIN + cached_login_state。"
         )
     return "\n".join(lines)
 
@@ -225,9 +328,10 @@ def build_derived_prompt(
     runtime_context: Optional[dict[str, str]] = None,
     enable_rag: bool = False,
     skills_dirs: Optional[list[Path]] = None,
+    learning_enabled: bool = True, code_edit_enabled: bool = True,
 ) -> str:
     """派生自原提示词；skills_dirs 已由调用方按原启停开关和规则声明过滤。"""
-    base = assets.base_prompt()
+    base = assets.base_prompt().replace(LEARNING_LOOP_RULE, _DSH_LEARNING_LOOP_RULE)
     memory_text = ""
     if assets.memory_ws_root is not None:
         # 只做种子初始化；无论模型是否调用工具，都不能覆盖既有记忆。
@@ -249,9 +353,9 @@ def build_derived_prompt(
             rag_tools_description="- `rag_kb_query`（dsh：mcp__testlab_platform__rag_kb_query）: 平台知识库检索",
             kb_hint=kb_hint,
         ))
-    if LEARNING_LOOP_RULE not in base:
-        parts.append("## 长期记忆与学习闭环\n\n" + LEARNING_LOOP_RULE)
-    if SELF_EVOLUTION_RULE not in base:
+    if learning_enabled and _DSH_LEARNING_LOOP_RULE not in base:
+        parts.append("## 长期记忆与学习闭环\n\n" + _DSH_LEARNING_LOOP_RULE)
+    if learning_enabled and SELF_EVOLUTION_RULE not in base:
         parts.append("## 平台能力缺口自我完善\n\n" + SELF_EVOLUTION_RULE)
     if memory_text.strip():
         memory_path = (assets.memory_ws_root / "memories" / "AGENTS.md").as_posix()
@@ -264,24 +368,46 @@ def build_derived_prompt(
             "## 可用 skills（按需加载）\n\n" + ", ".join(names)
             + "\n\n使用原生 `skill` 工具加载所需 SKILL.md，不要在未加载时臆造技能内容。"
         )
-    parts.append(_platform_prompt(assets, enable_rag, runtime_context))
+    parts.append(_platform_prompt(assets, enable_rag, runtime_context, code_edit_enabled))
     if runtime_context is not None:
         parts.append(build_runtime_context_prompt(runtime_context))
     return "\n\n".join(part for part in parts if part.strip())
 
 
-def _enabled_skills_dirs(assets: DshAgentAssets) -> list[Path]:
-    """与普通 TestlabSkillsMiddleware 使用同一启停文件，挂载过滤后的只读镜像。"""
+def _safe_mirror_segment(value: str, label: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value):
+        raise ValueError(f"{label} 必须是安全的目录名单段: {value!r}")
+    return value
+
+
+def _copy_skill_path(path: Path) -> str:
+    """Support legal Windows long paths without trimming reference documents."""
+    resolved = str(path.resolve())
+    if os.name == "nt" and not resolved.startswith("\\\\?\\"):
+        return "\\\\?\\" + resolved
+    return resolved
+
+
+def _enabled_skills_dirs(
+    assets: DshAgentAssets,
+    execution_root: Path,
+    *,
+    use_live_registry: bool = True,
+) -> list[Path]:
+    """复制到 execution 私有镜像；快照只使用自身的启停状态。"""
     import shutil
     from deeptutor.testlab_backend.services.skill_registry import read_disabled_names
 
     mirrored: list[Path] = []
-    for directory in assets.skills_dirs:
+    agent_slug = _safe_mirror_segment(assets.agent_slug, "agent_slug")
+    for source_index, directory in enumerate(assets.skills_dirs):
         skills = {"plain": [], "nested": []}
-        try:
-            disabled = set(read_disabled_names(directory.name))
-        except Exception:
-            disabled = set()
+        disabled: set[str] = set()
+        if use_live_registry:
+            try:
+                disabled = set(read_disabled_names(directory.name))
+            except Exception:
+                disabled = set()
         path = directory / ".skills-disabled.json"
         try:
             import json
@@ -300,11 +426,13 @@ def _enabled_skills_dirs(assets: DshAgentAssets) -> list[Path]:
         enabled = {name for values in skills.values() for name in values} - disabled
         if not enabled:
             continue
-        target = RUNTIME_ROOT / "skill_mirrors" / assets.agent_slug / directory.name
+        safe_group = _safe_mirror_segment(directory.name, "skill group")
+        target = execution_root / "skill_mirrors" / agent_slug / f"{source_index}-{safe_group}"
         target.mkdir(parents=True, exist_ok=True)
         keep = set()
         for name in sorted(enabled):
-            source = directory / name / "SKILL.md"
+            source = (directory / "SKILL.md" if (directory / "SKILL.md").is_file() and name == directory.name
+                      else directory / name / "SKILL.md")
             if source.is_file():
                 destination = target / name
                 if destination.is_symlink() or destination.is_file():
@@ -323,10 +451,11 @@ def _enabled_skills_dirs(assets: DshAgentAssets) -> list[Path]:
                     copied = destination / resource.name
                     if resource.is_dir():
                         shutil.copytree(
-                            resource, copied, symlinks=False, dirs_exist_ok=True
+                            _copy_skill_path(resource), _copy_skill_path(copied),
+                            symlinks=False, dirs_exist_ok=True,
                         )
                     else:
-                        shutil.copy2(resource, copied)
+                        shutil.copy2(_copy_skill_path(resource), _copy_skill_path(copied))
                 keep.add(name)
             elif name in skills["plain"]:
                 source = directory / f"{name}.md"
@@ -431,9 +560,11 @@ def _mcp_tool_timeout_ms(server: dict) -> int:
 
 
 def _platform_server(assets: DshAgentAssets, enable_rag: bool) -> Optional[dict]:
-    if assets.memory_ws_root is None and not enable_rag:
-        return None
     runtime_env = _tool_bridge_environment()
+    # Only this trusted preparation service receives a module-specific write
+    # scope. CLI/browser processes and model parameters never choose that scope.
+    runtime_env["TESTLAB_ENABLE_CODE_EDIT"] = "1"
+    runtime_env["TESTLAB_AGENT_SLUG"] = assets.agent_slug
     if assets.memory_ws_root is not None:
         runtime_env["TESTLAB_MEMORY_FILE"] = str(
             (assets.memory_ws_root / "memories" / "AGENTS.md").resolve()
@@ -451,10 +582,32 @@ def _platform_server(assets: DshAgentAssets, enable_rag: bool) -> Optional[dict]
     }
 
 
+def _skill_evolver_server(agent: str, execution_id: str) -> dict:
+    """只在真实 learning run 中暴露当前 Agent 的受控候选工具。"""
+    from deeptutor.testlab_backend.services.skill_registry import agent_spec
+
+    spec = agent_spec(agent)
+    if spec is None or spec.agent != agent:
+        raise ValueError(f"拒绝为未知 Agent 挂载技能学习 MCP: {agent!r}")
+    runtime_env = {
+        **_tool_bridge_environment(),
+        "TESTLAB_EVOLUTION_AGENT": spec.agent,
+        "TESTLAB_EVOLUTION_GROUP": spec.group,
+        "TESTLAB_EVOLUTION_EXECUTION_ID": execution_id,
+    }
+    command, arguments = _tool_bridge_command([str(SKILL_EVOLVER_TOOL_BRIDGE)])
+    return {
+        "name": "skill_evolver", "transport": "stdio", "command": command,
+        "args": arguments, "timeout_ms": 120_000,
+        "_runtime_env": runtime_env, "_builtin": True,
+    }
+
+
 def _cli_servers(
     assets: DshAgentAssets,
     capabilities: AgentCapabilityView,
     thread_id: str,
+    execution_root: Path,
 ) -> list[dict]:
     """One raw tool per bridge, with no authorization data in the YAML patch."""
     workspace = assets.workspace_ws_root or assets.memory_ws_root
@@ -476,7 +629,7 @@ def _cli_servers(
             name = base[:32 - len(suffix)] + suffix
         # The run directory is private to the agent thread; it is not a second
         # project store and contains only the authorized app's stdout/artifacts.
-        workdir = RUNTIME_ROOT / thread_id / "cli" / app_id
+        workdir = execution_root / "workspace" / "cli" / app_id
         env = environment_for_view(capabilities, workdir=workdir, app_id=app_id)
         definition = capabilities.cli_tool_definitions[app_id]
         command, arguments = _tool_bridge_command([str(PLATFORM_TOOL_BRIDGE)])
@@ -554,6 +707,10 @@ def _original_tool_filters(
     ))
     enabled = assets.biz_mcp_enabled_tools or ["*"]
     disabled = normalize(assets.biz_mcp_disabled_tools)
+    if assets.replace_testcase_crud:
+        disabled.update(normalize([
+            "testcase_case_lookup", "testcase_case_create", "testcase_case_update",
+        ]))
     def configured_names(name: str) -> set[str]:
         # mcp__service__ 是完整公开名前缀，不再让通用别名翻译二次剥离。
         return {
@@ -852,7 +1009,7 @@ def _windows_secret_acl_is_restricted(path: Path) -> bool:
 
 
 async def _browser_secret_bindings(context: dict[str, str], thread_id: str, generation: str, prepared: PreparedRuntime) -> tuple[dict[str, str], tuple[str, ...]]:
-    """Materialize only the selected row into Playwright's private dotenv file.
+    """Materialize only the selected row into the BrowserSkill proxy's private file.
 
     The trusted Python worker reads this explicitly named dataset; neither dsh
     nor the model receives its raw content. The generated file is referenced
@@ -906,11 +1063,16 @@ async def _browser_secret_bindings(context: dict[str, str], thread_id: str, gene
     aliases: dict[str, str] = {}
     for key, value in row.items():
         normalized = str(key).strip().lower()
-        if normalized not in _BROWSER_AUTH_FIELDS:
+        if normalized in {"username", "user", "account", "email", "login_name", "loginname", "手机号", "账号"}:
+            alias = "TESTLAB_DATA_USERNAME"
+        elif normalized in _BROWSER_AUTH_FIELDS:
+            alias = _SECRET_ALIASES[normalized]
+        else:
             continue
+        if isinstance(value, int):
+            value = str(value)
         if not isinstance(value, str) or not value or "\x00" in value or len(value) > 16_384:
             raise ValueError("凭据字段必须是非空文本，且没有 NUL 或异常长度")
-        alias = _SECRET_ALIASES[normalized]
         if alias in aliases and aliases[alias] != value:
             raise ValueError("同组凭据字段值冲突，拒绝选择浏览器私有别名")
         aliases[alias] = value
@@ -924,7 +1086,7 @@ async def _browser_secret_bindings(context: dict[str, str], thread_id: str, gene
     target.mkdir(parents=True, exist_ok=True)
     if target.is_symlink():
         raise ValueError("私有浏览器配置代次目录不能是符号链接")
-    # Native Playwright reads this exact dotenv file. JSON string quoting also
+    # The BrowserSkill proxy reads this exact dotenv file. JSON quoting also
     # handles quotes, backslashes and newlines without printing the value.
     path = target / "playwright-secrets.env"
     path.touch(mode=0o600, exist_ok=False)
@@ -948,14 +1110,14 @@ def browser_secret_path(prepared: PreparedRuntime) -> str:
     """Return the one file owned by this run; never borrow a sibling server's path."""
     paths = {
         str((server.get("_runtime_env") or {}).get("PLAYWRIGHT_MCP_SECRETS_FILE") or "")
-        for server in prepared.servers if server.get("name") == "playwright"
+        for server in prepared.servers if server.get("name") in {"browserskill", "bsk"}
     }
     paths.discard("")
     if len(paths) != 1:
-        raise ValueError("私有浏览器凭据必须只登记至本次运行的 Playwright 子进程")
+        raise ValueError("私有浏览器凭据必须只登记至本次运行的 BrowserSkill 子进程")
     if any(
         (server.get("_runtime_env") or {}).get("PLAYWRIGHT_MCP_SECRETS_FILE")
-        for server in prepared.servers if server.get("name") != "playwright"
+        for server in prepared.servers if server.get("name") not in {"browserskill", "bsk"}
     ):
         raise ValueError("私有浏览器凭据不得暴露给其他 MCP 子进程")
     return paths.pop()
@@ -964,27 +1126,27 @@ def browser_secret_path(prepared: PreparedRuntime) -> str:
 def register_browser_secret_file(prepared: PreparedRuntime, path_value: str) -> None:
     """Record only the generation-owned path before any later preparation IO fails."""
     for server in prepared.servers:
-        if server.get("name") != "playwright":
+        if server.get("name") not in {"browserskill", "bsk"}:
             continue
         server.setdefault("_runtime_env", {})["PLAYWRIGHT_MCP_SECRETS_FILE"] = str(path_value)
         return
-    raise ValueError("私有浏览器凭据只能登记至本次运行的 Playwright 子进程")
+    raise ValueError("私有浏览器凭据只能登记至本次运行的 BrowserSkill 子进程")
 
 
 def bind_browser_secret_to_server(
     server: dict, secret_env: dict[str, str], prepared: PreparedRuntime,
 ) -> None:
-    """Inject only the path recorded for this exact native Playwright child."""
+    """Inject only the path recorded for this exact native BrowserSkill child."""
     path_value = (secret_env or {}).get("PLAYWRIGHT_MCP_SECRETS_FILE")
     if not path_value:
         return
     if not server.get("name"):
-        server["name"] = "playwright"
-    if server.get("name") != "playwright" or server.get("transport") != "stdio":
-        raise ValueError("原生浏览器私有文件只能交给本次运行的 Playwright stdio 进程")
+        server["name"] = "browserskill"
+    if server.get("name") not in {"browserskill", "bsk"} or server.get("transport") != "stdio":
+        raise ValueError("原生浏览器私有文件只能交给本次运行的 BrowserSkill stdio 进程")
     if browser_secret_path(prepared) != str(path_value):
         raise ValueError("浏览器私有文件路径与本次运行登记不一致")
-    if prepared.servers[0].get("name") == "playwright":
+    if prepared.servers and prepared.servers[0].get("name") in {"browserskill", "bsk"}:
         prepared.servers[0].update({
             key: value for key, value in server.items() if key != "_runtime_env"
         })
@@ -1033,6 +1195,8 @@ _AGENT_TO_BRIDGE: dict[str, str] = {
     "web_agent":                 "web",
     "api_agent":                 "api",
     "perf_agent":                "perf",
+    "perf_llm_agent":            "perf_llm",
+    "perf_business_agent":       "perf_business",
     "security_agent":            "security",
     "android_agent":             "android",
     "testcase_generator_agent":  "testcase",
@@ -1058,6 +1222,108 @@ def _original_transport(agent_slug: str) -> str:
     return mapped
 
 
+def _business_mcp_selection(control: DshRunControl) -> dict[str, tuple[str, ...]]:
+    """Read only the trusted evaluation control, not request/model metadata."""
+    entries = control.business_mcp_allowlist
+    if not entries:
+        return {}
+    if (
+        not isinstance(control, DshRunControl)
+        or control.origin != "evaluation" or control.learning_enabled is not False
+        or not control.use_business_tools or control.session_home is None
+        or not isinstance(entries, tuple)
+    ):
+        raise ValueError("业务工具白名单只用于带独立会话目录的关闭学习隔离评估")
+    selected: dict[str, list[str]] = {}
+    for entry in entries:
+        if not isinstance(entry, str) or not re.fullmatch(
+            r"[a-z0-9_]+__[a-z0-9_]+", entry,
+        ):
+            raise ValueError("业务工具白名单必须使用 server__raw_tool 格式")
+        server, tool = entry.split("__", 1)
+        selected.setdefault(server, [])
+        if tool not in selected[server]:
+            selected[server].append(tool)
+    return {server: tuple(tools) for server, tools in selected.items()}
+
+
+def _restrict_business_server(server: dict, tools: tuple[str, ...]) -> dict:
+    """Constrain a declared bridge definition; never synthesize a new server."""
+    name = str(server.get("name") or "")
+    raw = tuple(_raw_mcp_tool_names(name, list(tools)))
+    declared = set(_raw_mcp_tool_names(name, [
+        str(tool.get("name")) for tool in server.get("_tool_definitions") or []
+        if isinstance(tool, dict) and tool.get("name")
+    ] or list(server.get("enabled_tools") or [])))
+    disabled = set(_raw_mcp_tool_names(
+        name, list(server.get("disabled_tools") or []),
+    ))
+    # An unrestricted external schema cannot prove that it selected a raw tool.
+    # The original stdio bridge performs the same check against its real registry.
+    if not declared or "*" in declared:
+        raise ValueError(f"白名单外部服务器 {name!r} 必须已声明可核验的工具集合")
+    unknown = [tool for tool in raw if tool not in declared or tool in disabled]
+    if unknown:
+        raise ValueError(f"白名单包含 {name!r} 中未知或已禁用的工具: {unknown}")
+    return {
+        **server, "transport": server.get("transport") or "stdio",
+        "enabled_tools": list(raw), "disabled_tools": sorted(disabled),
+    }
+
+
+def _assets_for_run_control(
+    assets: DshAgentAssets, control: DshRunControl,
+) -> DshAgentAssets:
+    selected = _business_mcp_selection(control)
+    if selected:
+        servers = _copy_servers(assets)
+        if len({server.get("name") for server in servers}) != len(servers):
+            raise ValueError("业务工具白名单要求静态服务器名称唯一")
+        if any(str(server.get("name")) in {
+            assets.biz_mcp_server_name, "testlab_platform",
+        } for server in servers):
+            raise ValueError("内置保留名称不得冒充外部服务器")
+        scoped = []
+        for server in servers:
+            name = str(server.get("name") or "")
+            if name in selected:
+                scoped.append(_restrict_business_server(server, selected[name]))
+        original_tools = selected.get(assets.biz_mcp_server_name, ())
+        if original_tools and (
+            not assets.biz_mcp_url and not assets.inherit_mcp_bindings
+        ):
+            raise ValueError("白名单要求的正式业务桥当前未配置")
+        if original_tools:
+            # Fail closed with the actual sync/async business registry. This
+            # runs locally; it neither contacts dynamic MCP nor opens a browser.
+            configured = replace(assets, biz_mcp_enabled_tools=list(original_tools))
+            allowed, _ = _original_tool_filters(_original_transport(assets.agent_slug), configured)
+            unknown = [tool for tool in original_tools if tool not in allowed]
+            if unknown:
+                raise ValueError(f"白名单包含未知或已禁用的正式桥工具: {unknown}")
+        assets = replace(
+            assets,
+            biz_mcp_enabled_tools=list(original_tools) if original_tools
+            else ["__no_business_tool_selected__"],
+            extra_mcp_servers=scoped,
+            # Only a resolved static definition is eligible above. An implicit
+            # legacy URL must not be promoted to a second browser transport.
+            enable_playwright_mcp=False,
+            skills_dirs=[],
+            shared_cli_apps=False,
+        )
+
+    if control.skills_snapshot_root is None:
+        if control.skill_variant != "live":
+            raise ValueError("指定技能变体时必须提供可信的完整快照，禁止回退 live 技能目录")
+        return assets
+    snapshot_root = Path(control.skills_snapshot_root)
+    return replace(
+        assets,
+        skills_dirs=[snapshot_root / directory.name for directory in assets.skills_dirs],
+    )
+
+
 @dataclass
 class PreparedRuntime:
     """单次 run 的同一配置视图；不得把这些现场值写回静态资产单例。"""
@@ -1071,6 +1337,10 @@ class PreparedRuntime:
         default_factory=lambda: AgentCapabilityView(""),
         repr=False,
     )
+    execution_id: str = ""
+    execution_root: Optional[Path] = None
+    control: DshRunControl = field(default_factory=DshRunControl)
+    learning_active: bool = False
 
 
 async def prepare_runtime_config(
@@ -1078,8 +1348,21 @@ async def prepare_runtime_config(
     enable_rag: bool,
     runtime_context: Optional[dict[str, str]] = None,
     thread_id: str = "",
+    run_control: Optional[DshRunControl] = None,
 ) -> PreparedRuntime:
-    """同一份 MCP、技能和子进程环境供 patch 渲染及 executor 使用。"""
+    """同一份 execution 的 MCP、技能、环境和文件供 patch 与 executor 使用。"""
+    control = run_control or DshRunControl()
+    if not isinstance(control, DshRunControl):
+        raise TypeError("dsh run_control 必须由可信后端构造")
+    assets = _assets_for_run_control(assets, control)
+    from uuid import UUID, uuid4
+
+    execution_uuid = uuid4()
+    execution_id = str(UUID(hex=execution_uuid.hex))
+    if thread_id and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", thread_id) or ".." in thread_id):
+        raise ValueError("thread_id 必须是安全的单段标识")
+    execution_root = RUNTIME_ROOT / thread_id / "executions" / execution_id
+    execution_root.mkdir(parents=True, exist_ok=False)
     context = {
         key: str((runtime_context or {}).get(key, ""))
         for key in ("project_id", "project_identifier", "folder_id", "user_id", "kb_name",
@@ -1087,52 +1370,84 @@ async def prepare_runtime_config(
                     "browser_auth_source_test_id", "browser_auth_flow", "sub_function_id",
                     "TESTLAB_WEB_CDP_ENDPOINT", "TESTLAB_WEB_BROWSER_ROOT",
                     "TESTLAB_WEB_BROWSER_PROFILE_DIR", "TESTLAB_WEB_BSK_INSTANCE_ID",
-                    _BROWSER_EXECUTION_MODE)
+                    "TESTLAB_DESTRUCTIVE_CONFIRMATION", _BROWSER_EXECUTION_MODE)
     }
     capabilities = (
         await resolve_capability_view(assets.agent_slug, context)
-        if assets.shared_cli_apps else AgentCapabilityView(agent_slug=assets.agent_slug)
+        if assets.shared_cli_apps and control.use_business_tools
+        else AgentCapabilityView(agent_slug=assets.agent_slug)
     )
-    partial = PreparedRuntime([], {})
-    from uuid import uuid4
-    partial.__dict__[_BROWSER_PRIVATE_GENERATION] = uuid4().hex
+    learning_active = False
+    if (
+        control.origin == "production"
+        and control.skill_variant == "live"
+        and control.learning_enabled is not False
+    ):
+        try:
+            from deeptutor.testlab_backend.services.skill_evolution_service import learning_enabled
+
+            learning_active = await learning_enabled(assets.agent_slug)
+        except Exception:
+            # 学习记录不可成为主对话的单点故障；失败时也不挂元工具或 capture。
+            logger.warning(
+                "[dsh-assets] 学习策略读取失败，Agent %s 按普通 DSH 运行",
+                assets.agent_slug, exc_info=True,
+            )
+    mirror_assets = (
+        replace(assets, skills_dirs=[*assets.skills_dirs, SKILL_EVOLVER_SOURCE])
+        if learning_active else assets
+    )
+    partial = PreparedRuntime(
+        [], {}, execution_id=execution_id, execution_root=execution_root,
+        control=control, learning_active=learning_active,
+    )
+    partial.__dict__[_BROWSER_PRIVATE_GENERATION] = execution_uuid.hex
     partial.__dict__[_BROWSER_SECRET_VALUES] = ()
     servers = partial.servers
-    skills_dirs = _enabled_skills_dirs(assets)
+    # 该镜像只是学习候选的输入视图，不能作为用户正式编辑的可靠来源。
+    skills_dirs = _enabled_skills_dirs(
+        mirror_assets, execution_root,
+        use_live_registry=control.skills_snapshot_root is None,
+    )
     try:
-        if assets.biz_mcp_url or assets.inherit_mcp_bindings:
+        if control.use_business_tools and (assets.biz_mcp_url or assets.inherit_mcp_bindings):
             original = _original_biz_server(assets)
             if original:
                 servers.append(original)
-        if assets.enable_playwright_mcp:
+        if control.use_business_tools and assets.enable_playwright_mcp:
             servers.append({
                 "name": "playwright", "url": "http://127.0.0.1:8931/mcp",
                 "timeout_ms": 120_000,
             })
-        servers.extend(_copy_servers(assets))
+        if control.use_business_tools:
+            servers.extend(_copy_servers(assets))
+        if learning_active:
+            servers.append(_skill_evolver_server(assets.agent_slug, execution_id))
         if context.get("browser_auth_dataset"):
             # 尚未返回 PreparedRuntime 的绑定失败也必须留下本次代次的唯一清理路径。
             private_dir = (RUNTIME_ROOT / thread_id / ".private" / partial.__dict__[_BROWSER_PRIVATE_GENERATION])
             private_dir.mkdir(parents=True, exist_ok=True)
-            register_browser_secret_file(partial, str(private_dir / "playwright-secrets.env"))
-            playwright = next((server for server in servers if server.get("name") == "playwright"), None)
-            if playwright is None or playwright.get("transport") != "stdio":
-                raise ValueError("私有浏览器登录必须使用本次运行专属的隔离 Playwright")
+            browserskill = next((server for server in servers if server.get("name") in {"browserskill", "bsk"}), None)
+            if browserskill is None or browserskill.get("transport") != "stdio":
+                raise ValueError("私有浏览器登录必须使用本次运行专属的 BrowserSkill")
+            # The path registry follows this trusted child, not a placeholder
+            # server or a second browser. Failed writes clean only this generation.
+            partial.servers = [browserskill]
             runtime_dir = (RUNTIME_ROOT / thread_id).resolve()
             if not runtime_dir.is_relative_to(RUNTIME_ROOT.resolve()):
                 raise ValueError("私有浏览器登录运行目录无效")
+            register_browser_secret_file(partial, str(private_dir / "playwright-secrets.env"))
             path_value, sensitive_values = await _browser_secret_bindings(
                 context, thread_id, partial.__dict__[_BROWSER_PRIVATE_GENERATION], partial,
             )
-            playwright.setdefault("_runtime_env", {}).update(path_value)
+            browserskill.setdefault("_runtime_env", {}).update(path_value)
             partial.__dict__[_BROWSER_SECRET_VALUES] = sensitive_values
-            playwright["disabled_tools"] = sorted(set(
-                playwright.get("disabled_tools") or []
-            ) | set(_BROWSER_UNSAFE_TOOLS))
-        platform = _platform_server(assets, enable_rag)
+        # Candidate/sandbox evaluations cannot mutate the live codebase.
+        platform = _platform_server(assets, enable_rag) if control.origin == "production" else None
         if platform:
             servers.insert(0, platform)
-        servers.extend(_cli_servers(assets, capabilities, thread_id))
+        if control.use_business_tools:
+            servers.extend(_cli_servers(assets, capabilities, thread_id, execution_root))
         names = [server["name"] for server in servers]
         if len(names) != len(set(names)):
             raise ValueError(f"dsh MCP serverName 重复: {names}")
@@ -1148,10 +1463,14 @@ async def prepare_runtime_config(
                     server["_runtime_env"]["TESTLAB_WORKSPACE_ROOT"] = str(
                         assets.workspace_ws_root.resolve()
                     )
-        parent_env, signature = _isolate_server_environments(servers)
+        parent_env, signature = _isolate_server_environments(
+            servers, execution_root=execution_root,
+        )
         result = PreparedRuntime(
             servers, parent_env, skills_dirs, context, signature,
-            capabilities=capabilities,
+            capabilities=capabilities, execution_id=execution_id,
+            execution_root=execution_root, control=control,
+            learning_active=learning_active,
         )
         for private_key in (_BROWSER_SECRET_VALUES, _BROWSER_PRIVATE_GENERATION):
             result.__dict__[private_key] = partial.__dict__[private_key]
@@ -1162,6 +1481,20 @@ async def prepare_runtime_config(
         # the path is parameterized and never logged or sent to the model.
         cleanup_browser_secret_files(RUNTIME_ROOT / thread_id, partial)
         raise
+
+
+def _lazy_browser_child_environment(values: dict) -> dict[str, str]:
+    """Preserve the established source runtime in explicitly scoped children.
+
+    A secrets placeholder must not point to an as-yet nonexistent file.
+    bind_browser_secret_to_server() adds the per-run path only when credentials
+    actually exist, including in its _child_env_js for sanitized DSH children.
+    """
+    from deeptutor.runtime.source_python import configure_source_runtime
+    env = {key: str(value) for key, value in values.items()}
+    configure_source_runtime(env, REPO_ROOT)
+    env.pop("PLAYWRIGHT_MCP_SECRETS_FILE", None)
+    return env
 
 
 def _bound_browserskill_server(server: dict, runtime_context: dict | None = None) -> dict:
@@ -1180,21 +1513,39 @@ def _bound_browserskill_server(server: dict, runtime_context: dict | None = None
         return server
     if list(server.get("args") or []) != ["mcp"]:
         raise ValueError("共享 Chrome 的 BrowserSkill 注册命令必须是 bsk mcp")
-    allocation = browser_allocation()
+    from deeptutor.testlab_backend.agents.web_mcp.shared_browser import (
+        BSK_INSTANCE_ENV, ROOT_ENV, PROFILE_ENV, CDP_ENV,
+        browser_root, profile_dir, cdp_endpoint,
+    )
+    allocation = {
+        ROOT_ENV: str(browser_root()), PROFILE_ENV: str(profile_dir()),
+        CDP_ENV: cdp_endpoint(), "BSK_AUTO_START": "0",
+    }
     context = runtime_context or {}
-    if context.get("TESTLAB_WEB_BSK_INSTANCE_ID", allocation["TESTLAB_WEB_BSK_INSTANCE_ID"]) != allocation["TESTLAB_WEB_BSK_INSTANCE_ID"]:
-        raise ValueError("运行指定的 BrowserSkill 实例不属于平台共享测试 Chrome")
+    # The actual BrowserSkill instance is established by the lazy lease, not
+    # by merely loading a profile or an ordinary text task.
+    if context.get(BSK_INSTANCE_ENV):
+        allocation[BSK_INSTANCE_ENV] = context[BSK_INSTANCE_ENV]
+    from deeptutor.runtime.source_python import source_python_command
+    command, *arguments = source_python_command(REPO_ROOT, [
+        str(REPO_ROOT / "scripts" / "bsk_shared_mcp.py"),
+        "--bsk", str(server["command"]),
+    ])
     result = dict(server)
     result.update({
-        "command": (__import__("sys").executable),
-        "args": [str(REPO_ROOT / "scripts" / "bsk_shared_mcp.py"),
-                 "--bsk", str(server["command"])],
+        "command": command,
+        "args": arguments,
         "cwd": server.get("cwd") or str(REPO_ROOT),
         "_runtime_env": {
             **dict(server.get("env") or server.get("_runtime_env") or {}),
             **allocation, "BSK_AUTO_START": "0",
+            "TESTLAB_WEB_EXECUTION_MODE": context.get("web_execution_mode", "headful"),
+            "TESTLAB_PROJECT_IDENTIFIER": str(context.get("project_identifier") or ""),
+            "TESTLAB_BROWSER_AUTH_DATASET": str(context.get("browser_auth_dataset") or ""),
+                "TESTLAB_BROWSER_AUTH_ROW": str(context.get("browser_auth_row") or "0"),
         },
     })
+    result["_runtime_env"] = _lazy_browser_child_environment(result["_runtime_env"])
     return result
 
 
@@ -1253,14 +1604,25 @@ def _isolated_playwright_server(
     # nested process sandbox on Windows. Do not apply this to shared MCP servers
     # or expose this browser as a general-purpose unrestricted browsing surface.
     if headed:
-        from deeptutor.testlab_backend.agents.web_mcp.shared_browser import browser_allocation
+        from deeptutor.testlab_backend.agents.web_mcp.shared_browser import (
+            ROOT_ENV, PROFILE_ENV, CDP_ENV, browser_root, profile_dir, cdp_endpoint,
+        )
 
-        browser_env = browser_allocation()
+        browser_env = {
+            ROOT_ENV: str(browser_root()), PROFILE_ENV: str(profile_dir()),
+            CDP_ENV: cdp_endpoint(),
+        }
+        from deeptutor.runtime.source_python import source_python_command
         args_without_listener.extend(["--cdp-endpoint", browser_env["TESTLAB_WEB_CDP_ENDPOINT"]])
+        command, *arguments = source_python_command(REPO_ROOT, [
+            str(REPO_ROOT / "scripts" / "browser_lazy_mcp.py"), "--",
+            str(server["command"]), *args_without_listener, "--ignore-https-errors",
+        ])
         isolated = dict(server)
         isolated.update({
+            "command": command,
             "transport": "stdio", "cwd": server.get("cwd") or str(REPO_ROOT),
-            "args": [*args_without_listener, "--ignore-https-errors"],
+            "args": arguments,
             "url": None,
             "_runtime_env": {**dict(server.get("env") or server.get("_runtime_env") or {}), **browser_env},
         })
@@ -1269,6 +1631,13 @@ def _isolated_playwright_server(
                 key: str(value) for key, value in context.items()
                 if key.startswith("TESTLAB_WEB_")
             })
+            isolated["_runtime_env"].update({
+                "TESTLAB_WEB_EXECUTION_MODE": context.get("web_execution_mode", "headful"),
+                "TESTLAB_PROJECT_IDENTIFIER": str(context.get("project_identifier") or ""),
+                "TESTLAB_BROWSER_AUTH_DATASET": str(context.get("browser_auth_dataset") or ""),
+                "TESTLAB_BROWSER_AUTH_ROW": str(context.get("browser_auth_row") or "0"),
+            })
+        isolated["_runtime_env"] = _lazy_browser_child_environment(isolated["_runtime_env"])
         return isolated
     arguments = [*args_without_listener, "--isolated", "--ignore-https-errors"]
     if os.name == "nt" and "--no-sandbox" not in arguments:
@@ -1287,8 +1656,61 @@ def _isolated_playwright_server(
 
 async def resolve_bound_mcp_assets(
     assets: DshAgentAssets, runtime_context: Optional[dict[str, str]] = None,
+    run_control: Optional[DshRunControl] = None,
 ) -> tuple[DshAgentAssets, bool]:
     """每 run 重新读取原 MCP 真源；原工具、外部 MCP 与内置 RAG 分别处理。"""
+    selected = _business_mcp_selection(run_control or DshRunControl())
+    if selected:
+        # Resolve only selected services. The original bridge validates against
+        # its local registry; selected dynamic entries are filtered BEFORE their
+        # RAG classification, HTTP self-heal, Playwright wrapping or any child.
+        builtins = {assets.biz_mcp_server_name, "testlab_platform"}
+        static_names = {server.get("name") for server in _copy_servers(assets)}
+        known_names = static_names | builtins
+        if "testlab_platform" in selected:
+            raise ValueError("白名单不得选择平台管理桥")
+        dynamic_names = set(selected) - known_names
+        if not assets.inherit_mcp_bindings and dynamic_names:
+            raise ValueError("注册动态 MCP 发现未启用时，不得凭空注入白名单服务")
+        dynamic_servers: dict[str, dict] = {}
+        if dynamic_names:
+            from deeptutor.testlab_backend.agents.tools.mcp_plugins import (
+                get_bound_mcp_servers,
+            )
+
+            for server in await get_bound_mcp_servers(assets.agent_slug):
+                if server.slug not in dynamic_names:
+                    continue  # Unrequested playwright/MCP cannot self-heal/start.
+                if server.slug in dynamic_servers:
+                    raise ValueError(f"白名单动态 MCP 名称重复: {server.slug}")
+                if server.transport not in ("stdio", "streamable_http"):
+                    raise ValueError(f"白名单不支持 MCP transport={server.transport!r}")
+                dynamic_servers[server.slug] = {
+                    "name": server.slug, "transport": server.transport,
+                    "command": server.command, "args": list(server.args or []),
+                    "url": server.url, "timeout_ms": int(
+                        server.tool_timeout_seconds or 120,
+                    ) * 1000,
+                    "enabled_tools": list(server.enabled_tools or []),
+                    "disabled_tools": list(server.disabled_tools or []),
+                    "cwd": getattr(server, "cwd", None) or str(REPO_ROOT),
+                }
+        missing = dynamic_names - dynamic_servers.keys()
+        if missing:
+            raise ValueError(f"白名单引用了未绑定的 MCP 服务器: {sorted(missing)}")
+        assets = _assets_for_run_control(assets, run_control)
+        dynamic = [
+            _restrict_business_server(server, selected[name])
+            for name, server in dynamic_servers.items()
+        ]
+        overlap = {server["name"] for server in dynamic} & {
+            server["name"] for server in _copy_servers(assets)
+        }
+        if overlap:
+            raise ValueError(f"白名单的静态/动态 MCP 定义重叠: {sorted(overlap)}")
+        return replace(assets, extra_mcp_servers=[
+            *_copy_servers(assets), *dynamic,
+        ]), False
     if not assets.inherit_mcp_bindings:
         return assets, False
     from deeptutor.testlab_backend.agents.tools.mcp_plugins import (
@@ -1296,11 +1718,8 @@ async def resolve_bound_mcp_assets(
         get_bound_mcp_servers,
     )
 
-    if assets.agent_slug == "web_agent":
-        from deeptutor.testlab_backend.agents.web_mcp.browser_execution import ensure_headful_prerequisites
-        context = {"configurable": dict(runtime_context or {})}
-        await ensure_headful_prerequisites(assets.agent_slug, context)
-
+    # Browser prerequisites are checked on an actual browser tool call by the
+    # lazy proxy, not while loading a text-only agent's tool catalog.
     servers = await get_bound_mcp_servers(assets.agent_slug)
     dynamic: list[dict] = []
     rag_enabled = False
@@ -1451,8 +1870,10 @@ globalThis.__testlabGuardHeartbeat = (phase, extra) => {
 """
 
 
-def _isolate_server_environments(servers: list[dict]) -> tuple[dict[str, str], str]:
-    """Per-server env bindings, referenced only by non-secret file paths."""
+def _isolate_server_environments(
+    servers: list[dict], *, execution_root: Optional[Path] = None,
+) -> tuple[dict[str, str], str]:
+    """Per-server env bindings; no new browser ownership protocol."""
     import hashlib
     import json
     from uuid import uuid4
@@ -1475,7 +1896,7 @@ def _isolate_server_environments(servers: list[dict]) -> tuple[dict[str, str], s
     if len({server.get("name") for server in servers}) != len(servers):
         raise ValueError("每个 dsh MCP 服务必须有唯一名称，无法隔离子进程环境")
     # One opaque run ID keeps unrelated stdio plugins from enumerating bindings.
-    binding_dir = RUNTIME_ROOT / "env-files" / token
+    binding_dir = (execution_root or RUNTIME_ROOT) / "env-files" / token
     binding_dir.mkdir(parents=True, exist_ok=True)
     # Do not place settings or credentials in parent env values.  The env-file
     # directory is private per run; every lookup supplies its own service name.
@@ -1517,14 +1938,21 @@ async def render_patch_yml_for_assets(
     enable_rag: bool = False,
     prepared: Optional[PreparedRuntime] = None,
 ) -> Path:
-    target_dir = RUNTIME_ROOT / thread_id
-    target_dir.mkdir(parents=True, exist_ok=True)
     context = runtime_context or {"project_identifier": project_id or "", "folder_id": "",
                                  "user_id": user_id or "", "project_id": ""}
-    prompt_path = assets.derived_prompt_path(thread_id)
+    if prepared is None:
+        # Prompt, patch and mirrors must all belong to this one prepared execution.
+        prepared = await prepare_runtime_config(assets, enable_rag, context, thread_id)
+    target_dir = prepared.execution_root or RUNTIME_ROOT / thread_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    prompt_path = assets.derived_prompt_path(thread_id, target_dir)
     prompt_path.write_text(
-        build_derived_prompt(assets, thread_id, context, enable_rag,
-                             skills_dirs=prepared.skills_dirs if prepared else None), encoding="utf-8"
+        build_derived_prompt(
+            assets, thread_id, context, enable_rag,
+            skills_dirs=prepared.skills_dirs,
+            learning_enabled=prepared.learning_active,
+            code_edit_enabled=prepared.control is not None and prepared.control.origin == "production",
+        ), encoding="utf-8"
     )
     model = dict(model_override) if model_override else {}
     # 与 baseURL 同源：与 _platform_settings.llm_api_base 一致地优先取 _platform_settings.llm_model。
@@ -1555,15 +1983,11 @@ async def render_patch_yml_for_assets(
             }},
         }},
     ]
-    skills = [str(path.resolve().as_posix()) for path in (prepared.skills_dirs if prepared else assets.skills_dirs) if path.exists()]
+    skills = [str(path.resolve().as_posix()) for path in prepared.skills_dirs if path.exists()]
     if skills:
         patch.append({"id": "skill-filesystem", "config": {
             "customSkillDirs": skills, "includeDefaultRoots": False, "watch": False,
         }})
-    if prepared is None:
-        # The same prepared view must feed prompt, tools, child env and guards.
-        # No synchronous fallback that loses the async account resolution.
-        prepared = await prepare_runtime_config(assets, enable_rag, context, thread_id)
     for server in prepared.servers:
         if server.get("_runtime_env") and "_child_env_js" not in server:
             raise RuntimeError("stdio 子进程缺少绑定到本服务的隔离环境表达式")
@@ -1581,6 +2005,10 @@ async def render_patch_yml_for_assets(
         {"id": "tool-bash", "disabled": True},
         {"id": "tool-edit_file", "disabled": True},
         {"id": "tool-fs", "disabled": True},
+        # Web/API 等交互式 one-shot headless Agent 一次只处理当前用户轮次。
+        # 保留 goal/tool-goal 状态工具和同轮子 Agent 结算，但禁止 active goal
+        # 在回答后自动开启与 headless 收尾竞争、可能没有终态的新轮次。
+        {"id": "goal-round-driver", "disabled": True},
         {"id": "sandbox-policy", "config": {"mode": "read-only",
                                             "workspaceRoot": target_dir.as_posix()}},
         {"id": "repeat-tool-reminder", "config": {
@@ -1589,8 +2017,27 @@ async def render_patch_yml_for_assets(
     ])
     if assets.enable_tool_guards:
         patch.append({"insert": [{"id": "testlab-tool-guard", "name": GUARD_PLUGIN.as_posix(),
-                                  "config": _guard_payload_for_assets(assets)}]})
-    path = assets.patch_path(thread_id)
+                                  "config": _guard_payload_for_assets(assets, context)}]})
+        policies = [{
+            "serverName": server["name"],
+            "enabledTools": server.get("enabled_tools") or [],
+            "disabledTools": server.get("disabled_tools") or [],
+        } for server in servers if server.get("enabled_tools") or server.get("disabled_tools")]
+        if any(policy["enabledTools"] or policy["disabledTools"] for policy in policies):
+            policy_file = target_dir / "mcp-tool-policy.json"
+            policy_file.write_text(json.dumps(policies, ensure_ascii=False, indent=2), encoding="utf-8")
+            patch.append({"insert": [{
+                "id": "testlab-mcp-tool-policy",
+                "name": Path(__file__).with_name("dsh_tool_policy.mjs").as_uri(),
+                "config": {"policyFile": policy_file.as_posix()},
+            }]})
+        if assets.agent_slug != "testcase_generator_agent":
+            from deeptutor.testlab_backend.provider.host_integration import (
+                install_web_guard_preload,
+            )
+            install_web_guard_preload(target_dir / "dsh-guard-preload.cjs")
+    patch.extend(assets.extra_patch_rows)
+    path = assets.patch_path(thread_id, target_dir)
     path.write_text(yaml.dump(patch, Dumper=_Dumper, allow_unicode=True, sort_keys=False),
                     encoding="utf-8")
     logger.info("[dsh-assets] %s prompt=%d chars skills=%d mcp=%d override=%s",

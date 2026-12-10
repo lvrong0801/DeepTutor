@@ -35,7 +35,10 @@ from deeptutor.testlab_backend.models.folder import Folder
 from deeptutor.testlab_backend.models.folder_type import FolderType
 from deeptutor.testlab_backend.models.project import Project
 from deeptutor.testlab_backend.models.api_test import APITest, APITestRun
+from deeptutor.testlab_backend.models.user import User
+from deeptutor.testlab_backend.security.permissions import can_edit_project, can_view_project
 from deeptutor.testlab_backend.schemas.api_endpoint import (
+    ContractApproval,
     APIEndpointResponse,
     APIEndpointCreate,
     APIEndpointUpdate,
@@ -43,6 +46,7 @@ from deeptutor.testlab_backend.schemas.api_endpoint import (
     OpenAPIUploadRequest
 )
 from deeptutor.testlab_backend.services.openapi_parser import OpenAPIParser
+from deeptutor.testlab_backend.services.contract_service import ContractGateError, ContractService
 
 logger = logging.getLogger(__name__)
 
@@ -191,18 +195,7 @@ async def upload_openapi_schema(
     - 为每个端点创建子文件夹（如 "GET /api/v1/Activities"）
     - 提取完整的接口信息存储到数据库
     """
-    # 1. 查询项目
-    project_stmt = select(Project).where(
-        Project.identifier == request.project_identifier
-    )
-    project_result = await db.execute(project_stmt)
-    project = project_result.scalar_one_or_none()
-
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"项目 {request.project_identifier} 不存在"
-        )
+    project = await _resolve_project_or_404(db, request.project_identifier, current_user_id)
 
     # 2. 转换 parent_folder_id
     parent_id = request.parent_folder_id if request.parent_folder_id else None
@@ -232,20 +225,30 @@ async def upload_openapi_schema(
             detail="OpenAPI 文档必须包含 'paths' 字段"
         )
 
-    # 5. 创建解析器并解析
-    parser = OpenAPIParser(db)
+    # 5. 保存完整规格和已确认基线，先通过破坏性变更门禁再导入。
+    from deeptutor.testlab_backend.services.contract_service import ContractGateError, ContractService
+    try:
+        spec_version, contract_check = await ContractService(db).prepare(
+            project.id, current_user_id, openapi_spec,
+            source=request.source, conversion_confirmed=request.conversion_confirmed,
+            approvals=[approval.model_dump() for approval in request.approvals],
+        )
+    except ContractGateError as exc:
+        await db.commit()  # 保留阻断审查原文，但不导入任何接口。
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.report) from exc
 
+    parser = OpenAPIParser(db)
     try:
         result = await parser.parse_and_create_structure(
             project_id=project.id,
             parent_folder_id=parent_id,
-            schema_file_id=None,  # 暂时不上传文件
+            schema_file_id=None,  # 完整规格由 api_spec_versions 保存，不借用附件外键。
             openapi_spec=openapi_spec,
             user_id=current_user_id
         )
         await db.commit()
 
-        return OpenAPIParseResult(**result)
+        return OpenAPIParseResult(**result, spec_version_id=spec_version.id, contract_check=contract_check)
 
     except Exception as e:
         await db.rollback()
@@ -262,7 +265,7 @@ _DOC_EXTS = (".json", ".yaml", ".yml", ".docx", ".pdf", ".txt", ".md")
 _DOC_CONVERT_MAX_TEXT_CHARS = 120_000
 
 
-async def _resolve_openapi_spec(filename: str, raw: bytes) -> dict[str, Any]:
+async def _resolve_openapi_spec(filename: str, raw: bytes, *, for_import: bool = False) -> dict[str, Any]:
     """按扩展名把上传文件转成 OpenAPI spec:json/yaml 直解,docx/pdf/txt/md 走 LLM 转换。"""
     ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if not raw:
@@ -287,29 +290,79 @@ async def _resolve_openapi_spec(filename: str, raw: bytes) -> dict[str, Any]:
                     detail=f"文件不是有效的 JSON/YAML: {e}",
                 )
     elif ext in (".docx", ".pdf", ".txt", ".md"):
-        from deeptutor.testlab_backend.services.api_doc_converter import convert_doc_text_to_openapi
+        from deeptutor.testlab_backend.services.api_doc_converter import (
+            DocumentConversionError,
+            DocumentModelTimeoutError,
+            convert_doc_text_to_openapi,
+        )
         from deeptutor.testlab_backend.utils.exceptions import BadRequestException
-        from deeptutor.testlab_backend.utils.file_parser import extract_text_from_upload
+        from deeptutor.testlab_backend.utils.file_parser import (
+            DocumentVisionTimeoutError,
+            extract_text_from_upload,
+        )
 
+        # Correlate preview failures without retaining the document, its path,
+        # extracted text or model output. Extension and byte count are sufficient
+        # to distinguish an extraction problem from a conversion problem.
+        logger.info("接口文档解析开始: ext=%s bytes=%d", ext or "(none)", len(raw))
         try:
             extracted = await extract_text_from_upload(
                 filename, raw,
-                pdf_mode="vision" if ext == ".pdf" else "text",
+                pdf_mode="auto" if ext == ".pdf" else "text",
                 max_text_chars=_DOC_CONVERT_MAX_TEXT_CHARS,
             )
+        except DocumentVisionTimeoutError as e:
+            logger.error(
+                "接口文档 PDF 视觉识别超时: ext=%s bytes=%d error_type=%s",
+                ext, len(raw), type(e).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=str(e),
+            ) from e
         except BadRequestException as e:
+            logger.warning(
+                "接口文档文本抽取失败: ext=%s bytes=%d error_type=%s",
+                ext, len(raw), type(e).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=getattr(e, "message", str(e)),
             )
-        if extracted.get("truncated"):
-            logger.warning("接口文档超长已截断后参与转换: %s", filename)
-        try:
-            openapi_spec = await convert_doc_text_to_openapi(extracted["text"], filename)
         except Exception as e:
+            logger.error(
+                "接口文档文本抽取异常: ext=%s bytes=%d error_type=%s",
+                ext, len(raw), type(e).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"文档转换为 OpenAPI 失败: {e}",
+                detail="文档文本读取失败，请检查文件格式、内容是否完整，或转换为可复制的文本后重试",
+            ) from e
+        logger.info(
+            "接口文档文本抽取完成: ext=%s bytes=%d text_chars=%d truncated=%s",
+            ext, len(raw), len(extracted.get("text", "")), bool(extracted.get("truncated")),
+        )
+        if extracted.get("truncated"):
+            logger.warning("接口文档超长已截断后参与转换: text_chars=%d", len(extracted.get("text", "")))
+        try:
+            openapi_spec = await convert_doc_text_to_openapi(extracted["text"], filename)
+        except DocumentModelTimeoutError as e:
+            logger.error(
+                "接口文档 AI 转换超时: ext=%s bytes=%d error_type=%s",
+                ext, len(raw), type(e).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=str(e),
+            ) from e
+        except DocumentConversionError as e:
+            logger.error(
+                "接口文档 AI 转换失败: ext=%s bytes=%d error_type=%s",
+                ext, len(raw), type(e).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(e),
             )
     else:
         raise HTTPException(
@@ -322,18 +375,31 @@ async def _resolve_openapi_spec(filename: str, raw: bytes) -> dict[str, Any]:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="文档内容不是有效的 OpenAPI 对象(缺少 paths 字段)",
         )
+    if for_import:
+        from deeptutor.testlab_backend.services.api_doc_refinement import required_path_parameters_missing
+
+        missing = required_path_parameters_missing(openapi_spec)
+        if missing:
+            logger.warning("文档导入阻断: missing_required_path_parameters=%d", len(missing))
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"仍有 {len(missing)} 个必填 path 参数未补齐，请按预览提示完善后重试",
+            )
     return openapi_spec
 
 
-async def _resolve_project_or_404(db: AsyncSession, project_identifier: str) -> Project:
+async def _resolve_project_or_404(
+    db: AsyncSession, project_identifier: str, user_id: UUID, *, require_edit: bool = True,
+) -> Project:
     project = (
         await db.execute(select(Project).where(Project.identifier == project_identifier))
     ).scalar_one_or_none()
-    if not project:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"项目 {project_identifier} 不存在",
-        )
+    user = await db.get(User, user_id)
+    allowed = bool(project and user and await (
+        can_edit_project(db, user, project.id) if require_edit else can_view_project(db, user, project.id)
+    ))
+    if not project or not allowed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="项目不存在或当前用户无权访问")
     return project
 
 
@@ -349,7 +415,7 @@ async def preview_api_doc_file(
 
     返回转换出的 OpenAPI spec 与逐接口完整度报告,供前端人工复核后再确认导入。
     """
-    await _resolve_project_or_404(db, project_identifier)
+    await _resolve_project_or_404(db, project_identifier, current_user_id, require_edit=True)
     filename = file.filename or ""
     openapi_spec = await _resolve_openapi_spec(filename, await file.read())
 
@@ -362,6 +428,30 @@ async def preview_api_doc_file(
     }
 
 
+def parse_multipart_approvals(approvals: list[str], approvals_json: str | None) -> list[dict[str, Any]]:
+    """Accept one JSON array per field or repeated JSON objects from form clients."""
+    try:
+        from pydantic import TypeAdapter
+
+        parsed = []
+        for item in [*approvals, *([approvals_json] if approvals_json is not None else [])]:
+            value = json.loads(item)
+            if isinstance(value, dict):
+                parsed.append(value)
+            elif isinstance(value, list):
+                if not all(isinstance(entry, dict) for entry in value):
+                    raise ValueError("approvals 数组只能包含对象")
+                parsed.extend(value)
+            else:
+                raise ValueError("approvals 必须是 JSON 对象或对象数组")
+        return [TypeAdapter(ContractApproval).validate_python(item).model_dump() for item in parsed]
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"status": "blocked", "error": f"审批表单无效：{exc}"},
+        ) from exc
+
+
 @router.post("/upload-api-doc-file", response_model=OpenAPIParseResult)
 async def upload_api_doc_file(
     current_user_id: CurrentUserIdDep,
@@ -369,6 +459,9 @@ async def upload_api_doc_file(
     project_identifier: str = Form(...),
     parent_folder_id: str | None = Form(None),
     file: UploadFile = File(...),
+    conversion_confirmed: bool = Form(False),
+    approvals: list[str] = Form(default=[]),
+    approvals_json: str | None = Form(None),  # legacy field for older/multi-item clients
 ):
     """
     上传接口文档文件(multipart)并解析入库
@@ -378,8 +471,23 @@ async def upload_api_doc_file(
 
     与 /upload-openapi 共用增量解析器,按 (method, path) 做新增/变更/移除标记。
     """
-    project = await _resolve_project_or_404(db, project_identifier)
-    openapi_spec = await _resolve_openapi_spec(file.filename or "", await file.read())
+    project = await _resolve_project_or_404(db, project_identifier, current_user_id)
+    filename = file.filename or ""
+    openapi_spec = await _resolve_openapi_spec(filename, await file.read(), for_import=True)
+    source = "llm" if filename.lower().endswith((".docx", ".pdf", ".txt", ".md")) else "openapi"
+    try:
+        # Keep typed validation outside the business transaction: malformed client
+        # input must not persist a diagnostic OpenAPI revision or commit a session.
+        parsed_approvals = parse_multipart_approvals(approvals, approvals_json)
+        spec_version, contract_check = await ContractService(db).prepare(
+            project.id, current_user_id, openapi_spec,
+            source=source, conversion_confirmed=conversion_confirmed,
+            approvals=parsed_approvals,
+        )
+    except (ContractGateError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        await db.commit()
+        report = exc.report if isinstance(exc, ContractGateError) else {"status": "error", "error": str(exc)}
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=report) from exc
 
     parser = OpenAPIParser(db)
     try:
@@ -391,7 +499,7 @@ async def upload_api_doc_file(
             user_id=current_user_id,
         )
         await db.commit()
-        return OpenAPIParseResult(**result)
+        return OpenAPIParseResult(**result, spec_version_id=spec_version.id, contract_check=contract_check)
     except Exception as e:
         await db.rollback()
         raise HTTPException(
@@ -857,6 +965,31 @@ async def get_endpoint_artifacts_api(
         )
 
 
+def _raise_attachment_storage_error(error: Exception, attachment_id: UUID) -> None:
+    """Keep a missing object distinguishable from a storage outage."""
+    from deeptutor.testlab_backend.config.minio_client import MinIOError
+
+    if isinstance(error, MinIOError) and (
+        error.code == "NoSuchKey"
+        or "the specified key does not exist" in str(error).lower()
+        or "minio object not found" in str(error).lower()
+        or str(error).lower() == "missing"
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="附件内容已不存在或未完成保存，请重新生成或上传；不会用其他文件替代。",
+        ) from error
+    if isinstance(error, MinIOError):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="附件存储暂不可用，请稍后重试。",
+        ) from error
+    raise HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"附件 {attachment_id} 读取失败",
+    ) from error
+
+
 @router.get("/attachments/{attachment_id}/content")
 async def get_attachment_content_api(
     attachment_id: UUID,
@@ -895,10 +1028,7 @@ async def get_attachment_content_api(
             "created_at": attachment.created_at.isoformat() if attachment.created_at else None,
         }
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"下载文件失败: {str(e)}"
-        )
+        _raise_attachment_storage_error(e, attachment_id)
 
 
 @router.get("/attachments/{attachment_id}/download")
@@ -930,19 +1060,18 @@ async def download_attachment_api(
     try:
         content_bytes = MinIOClient.download_file(attachment.object_name)
 
+        from deeptutor.testlab_backend.api.v2.attachments import attachment_disposition
+
         return StreamingResponse(
             io.BytesIO(content_bytes),
             media_type=attachment.content_type or "application/octet-stream",
             headers={
-                "Content-Disposition": f'attachment; filename="{attachment.file_name}"',
+                "Content-Disposition": attachment_disposition(attachment.file_name),
                 "Content-Length": str(len(content_bytes)),
             }
         )
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"下载文件失败: {str(e)}"
-        )
+        _raise_attachment_storage_error(e, attachment_id)
 
 
 @router.get("/attachments/{attachment_id}/report-viewer")

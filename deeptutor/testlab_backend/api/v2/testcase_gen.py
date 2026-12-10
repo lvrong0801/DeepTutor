@@ -179,15 +179,32 @@ async def parse_source_file(
 ):
     """供用例设计的生成来源上传:Word/PDF/Excel/CSV/文本/图片 → 纯文本(不落库)
 
-    PDF 走多模态视觉识别(逐页转写,表格/扫描件准确度更高),其余类型保持既有解析。
+    PDF 默认 auto:有文本层走结构化抽取(快且不引入幻觉),只有扫描页才调视觉模型。
     """
     await resolve_project(db, project_identifier)
     raw = await file.read()
     filename = file.filename or ""
     ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     return await extract_text_from_upload(
-        filename, raw, pdf_mode="vision" if ext == ".pdf" else "text"
+        filename, raw, pdf_mode="auto" if ext == ".pdf" else "text"
     )
+
+
+@router.get("/knowledge-base/status", summary="知识库检索可用性")
+async def knowledge_base_status(
+    project_identifier: str,
+    db: DbSessionDep,
+    user_id: CurrentUserIdDep,
+):
+    """用例设计开关用:实时确认平台知识库(RAG)是否真的能检索。
+
+    返回 available/kb_name/server_url/reason;前端据此决定开关默认状态,
+    并在打开失败时把 reason 原样提示给用户。
+    """
+    await resolve_project(db, project_identifier)
+    from deeptutor.testlab_backend.services.kb_status import check_knowledge_base_status
+
+    return await check_knowledge_base_status()
 
 
 class UrlParseRequest(BaseModel):
@@ -635,75 +652,20 @@ async def export_cases(
             headers={"Content-Disposition": 'attachment; filename="testcases.json"'},
         )
 
-    category_labels = {
-        "functional": "功能", "ui": "界面", "api": "接口",
-        "performance": "性能", "security": "安全",
-    }
-    type_labels = {
-        "functional": "正常", "boundary": "边界", "exception": "异常",
-        "scenario": "场景", "ui": "界面", "api": "接口",
-        "performance": "性能", "security": "安全",
-    }
-    headers = [
-        "用例编号", "所属模块", "二级菜单", "功能点", "用例类型", "优先级",
-        "测试目的", "前置条件", "测试步骤", "预期结果", "测试数据",
-        "关联接口/依赖", "备注",
-    ]
-    rows_out = []
-    for i, c in enumerate(cases):
-        steps_text = "\n".join(
-            f"{s.get('step', si + 1)}. {s.get('action', '')}"
-            for si, s in enumerate(c.get("steps") or [])
-        )
-        category = category_labels.get(c.get("test_category") or "", c.get("test_category") or "")
-        case_type = type_labels.get(c.get("case_type") or "", c.get("case_type") or "")
-        remarks = c.get("remarks") or ""
-        if c.get("design_methods"):
-            remarks = (remarks + (";" if remarks else "") + "设计方法:" + "/".join(c["design_methods"]))
-        if c.get("requirement_ref"):
-            remarks = (remarks + (";" if remarks else "") + f"关联需求:{c['requirement_ref']}")
-        rows_out.append([
-            c.get("case_no") or f"TC-{i + 1:03d}",
-            c.get("module") or "",
-            c.get("sub_module") or "",
-            c.get("feature_point") or "",
-            f"{category}/{case_type}" if case_type else category,
-            c.get("priority") or "",
-            c.get("title") or "",
-            c.get("preconditions") or "",
-            steps_text,
-            c.get("expected_result") or "",
-            c.get("test_data") or "",
-            c.get("related_interface") or "",
-            remarks,
-        ])
+    # 14 列固定表头与写法由 utils.case_excel 统一实现(与团队 Excel 模板一致)
+    from deeptutor.testlab_backend.utils import case_excel
 
     if format == "csv":
-        buf = io.StringIO()
-        buf.write("﻿")  # BOM for Excel 中文
-        writer = csv.writer(buf)
-        writer.writerow(headers)
-        writer.writerows(rows_out)
         return Response(
-            content=buf.getvalue(),
+            content=case_excel.write_csv(cases),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="testcases.csv"'},
         )
 
-    import openpyxl
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "测试用例"
-    ws.append(headers)
-    for row in rows_out:
-        ws.append(row)
-    for col, width in zip("ABCDEFGHIJKLM", [12, 14, 14, 20, 12, 8, 40, 30, 60, 40, 30, 24, 20]):
-        ws.column_dimensions[col].width = width
-    out = io.BytesIO()
-    wb.save(out)
+    buffer = io.BytesIO()
+    case_excel.write_xlsx(cases, buffer)
     return Response(
-        content=out.getvalue(),
+        content=buffer.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="testcases.xlsx"'},
     )

@@ -6,12 +6,50 @@ import {
   type Message,
   type Assistant,
   type Checkpoint,
+  type Run,
+  type ThreadState,
 } from "@langchain/langgraph-sdk";
 import { v4 as uuidv4 } from "uuid";
-import type { UseStreamThread } from "@langchain/langgraph-sdk/react";
+import type { UseStream, UseStreamThread } from "@langchain/langgraph-sdk/react";
 import type { TodoItem } from "@/features/testlab/legacy/lib/langgraph/types";
 import { useClient } from "@/features/testlab/legacy/providers/ClientProvider";
 import { getDefaultAgentContext } from "@/features/testlab/legacy/lib/agentContext";
+import {
+  listLLMOptions,
+  sameLLMSelection,
+  type LLMOption,
+} from "@/lib/llm-options";
+import type { LLMSelection } from "@/features/chat/model/protocol";
+
+// 对话框内的模型选择：只存 profile/model 两个 id，凭据由后端解析，
+// 所以浏览器存储里不会出现网关地址或密钥。
+const LLM_SELECTION_STORAGE_KEY = "testlab.chat.llm-selection.v1";
+
+function readStoredLLMSelection(): LLMSelection | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(LLM_SELECTION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LLMSelection>;
+    if (typeof parsed?.profile_id !== "string" || typeof parsed?.model_id !== "string") {
+      return null;
+    }
+    if (!parsed.profile_id || !parsed.model_id) return null;
+    return { profile_id: parsed.profile_id, model_id: parsed.model_id };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLLMSelection(selection: LLMSelection | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!selection) window.localStorage.removeItem(LLM_SELECTION_STORAGE_KEY);
+    else window.localStorage.setItem(LLM_SELECTION_STORAGE_KEY, JSON.stringify(selection));
+  } catch {
+    /* 隐私模式 / 配额满：选择只在这一轮生效，不影响发送 */
+  }
+}
 
 // ===== dsh_progress 累加 trace  helpers (模块级,纯函数) =================
 // 把 dsh tool_name 翻成"对人友好"的一小句。原始名是
@@ -156,6 +194,28 @@ const AUTO_CONTINUE_HINT_PATTERN = /回复.{0,6}继续.{0,6}即可/;
 // 防失控兜底: 一条 thread 上连续自动续跑到该次数仍只见"上限暂停"未见自然结束 → 停手
 // (说明任务拆得太大或有死循环风险), 让用户人工接管。
 const AUTO_CONTINUE_MAX_PER_THREAD = 10;
+const MAX_AUTO_RECONNECT_ATTEMPTS = 2;
+
+export type ChatRunMetadata = {
+  run_id: string;
+  thread_id: string;
+};
+
+export type ChatRunRecovery = {
+  kind: "checking" | "reconnecting" | "background-running" | "unknown" | "failed";
+  title: string;
+  detail: string;
+  runId: string;
+  runStatus?: Run["status"];
+  lastProgress?: string;
+  /** 原任务可能仍在执行时禁止再次 submit，避免重复创建 run。 */
+  blocking: boolean;
+  canReconnect: boolean;
+};
+
+function activeRunStatus(status: Run["status"]): boolean {
+  return status === "pending" || status === "running";
+}
 
 // run 以 error 终了(GraphRecursionError 等)时,SDK 只把错误放进 stream.error,UI 不消费就是"一直转圈"
 function normalizeRunError(err: unknown): string | null {
@@ -223,6 +283,65 @@ export function useChat({
 }) {
   const [internalThreadId, setInternalThreadId] = React.useState<string | null>(null);
   const threadId = threadIdProp !== undefined ? threadIdProp : internalThreadId;
+
+  // ───────── 对话框模型选择（输入框右下角） ─────────
+  // 候选项只来自「管理工作区 → 语言模型」里已配置的 chat 模型；选中值只保留
+  // profile/model 两个 id，网关与密钥始终留在服务端。
+  const [llmSelection, setLLMSelectionState] = React.useState<LLMSelection | null>(null);
+  const [llmOptions, setLLMOptions] = React.useState<LLMOption[]>([]);
+  const [llmActiveDefault, setLLMActiveDefault] = React.useState<LLMSelection | null>(null);
+  const [llmOptionsLoading, setLLMOptionsLoading] = React.useState(true);
+  const [llmOptionsError, setLLMOptionsError] = React.useState(false);
+
+  // 读 localStorage 必须放在挂载后：服务端渲染没有 window，直接读会让首屏不一致。
+  React.useEffect(() => {
+    setLLMSelectionState(readStoredLLMSelection());
+  }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    listLLMOptions()
+      .then((payload) => {
+        if (cancelled) return;
+        setLLMOptions(payload.options);
+        setLLMActiveDefault(payload.active ?? null);
+        setLLMOptionsError(false);
+        // 选过的模型若已被管理员删掉，就退回「跟随系统默认」——否则后端会按
+        // 失效 id 解析失败，用户还以为是模型自身出问题。
+        setLLMSelectionState((current) => {
+          if (!current) return current;
+          if (payload.options.some((option) => sameLLMSelection(option, current))) {
+            return current;
+          }
+          writeStoredLLMSelection(null);
+          return null;
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setLLMOptionsError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLLMOptionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const setLLMSelection = React.useCallback((selection: LLMSelection | null) => {
+    setLLMSelectionState(selection);
+    writeStoredLLMSelection(selection);
+  }, []);
+
+  // 只有两项都齐才注入；空对象等于"跟随平台默认"，不会覆盖后端配置。
+  const llmContextOverride = React.useMemo<Record<string, string>>(() => {
+    const override: Record<string, string> = {};
+    if (!llmSelection?.profile_id || !llmSelection.model_id) return override;
+    override.llm_profile_id = llmSelection.profile_id;
+    override.llm_model_id = llmSelection.model_id;
+    return override;
+  }, [llmSelection]);
+
   // 2026-11-12 修"AI 回复后台到但 UI 空白":
   // SDK 内部在 submit 时发现 threadId=null → 先 client.threads.create → 再调 onThreadId
   // 把新 threadId 通知上层。如果上层把 threadId 当受控 prop 透传回 useStream,SDK 里的
@@ -267,13 +386,269 @@ export function useChat({
     }
   }, [threadIdProp]);
   const client = useClient();
+  const streamRef = useRef<UseStream<StateType> | null>(null);
+  const currentThreadIdRef = useRef(threadId);
+  currentThreadIdRef.current = threadId;
+  const activeRunRef = useRef<ChatRunMetadata | null>(null);
+  const latestRunRef = useRef<ChatRunMetadata | null>(null);
+  const lastProgressRef = useRef<{ title: string; events: number } | null>(null);
+  const recoveryGenerationRef = useRef(0);
+  const stoppedRunIdRef = useRef<string | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previousThreadIdRef = useRef(threadId);
+  const [runRecovery, setRunRecovery] = React.useState<ChatRunRecovery | null>(null);
+  // 网络错误之后，如果原 run 已确认仍在执行/已成功，不再把旧断流错误展示成任务失败。
+  const [transportResolved, setTransportResolved] = React.useState(false);
+
+  const progressForNotice = useCallback(() => {
+    const progress = lastProgressRef.current;
+    if (!progress?.title) return undefined;
+    return `${progress.title}${progress.events > 1 ? `（已收到 ${progress.events} 条进度事件）` : ""}`;
+  }, []);
+
+  const invalidateRunRecovery = useCallback(() => {
+    recoveryGenerationRef.current += 1;
+    if (recoveryTimerRef.current != null) {
+      clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+  }, []);
+
+  const prepareNewSubmission = useCallback(() => {
+    invalidateRunRecovery();
+    activeRunRef.current = null;
+    latestRunRef.current = null;
+    lastProgressRef.current = null;
+    reconnectAttemptsRef.current = 0;
+    setRunRecovery(null);
+    setTransportResolved(false);
+  }, [invalidateRunRecovery]);
+
+  React.useEffect(() => {
+    if (previousThreadIdRef.current === threadId) return;
+    previousThreadIdRef.current = threadId;
+    // 对话切换后，旧 run 的迟到回调不能恢复旧流或覆盖新对话。
+    prepareNewSubmission();
+  }, [prepareNewSubmission, threadId]);
+
+  // SDK 1.0.3 的 StreamManager 会把没有 error 事件的 EOF 当成功处理。这里必须再
+  // 查一次原 run：旧历史能返回并不代表任务已完成。恢复只 join 原 run，绝不重新 submit。
+  const inspectRun = useCallback(async (
+    target: ChatRunMetadata,
+    reason: "finish" | "error" | "initial" | "manual",
+  ) => {
+    const generation = ++recoveryGenerationRef.current;
+    if (recoveryTimerRef.current != null) {
+      clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+    if (target.thread_id !== currentThreadIdRef.current) return;
+    latestRunRef.current = target;
+    const progress = progressForNotice();
+    try {
+      const run = await client.runs.get(target.thread_id, target.run_id);
+      if (generation !== recoveryGenerationRef.current) return;
+      if (run.run_id !== target.run_id || run.thread_id !== target.thread_id) {
+        throw new Error("运行查询返回了不匹配的 thread/run，已阻止重连");
+      }
+
+      if (activeRunStatus(run.status)) {
+        activeRunRef.current = target;
+        // SDK 原生 reconnectOnMount 可能已经先一步接管同一条流；不能重复 join。
+        if (streamRef.current?.isLoading) {
+          setTransportResolved(true);
+          setRunRecovery(null);
+          return;
+        }
+        const canAttempt = reason === "manual" || reconnectAttemptsRef.current < MAX_AUTO_RECONNECT_ATTEMPTS;
+        if (canAttempt) {
+          if (reason !== "manual") reconnectAttemptsRef.current += 1;
+          setRunRecovery({
+            kind: "reconnecting",
+            title: "连接已中断，正在重接原任务",
+            detail: "已确认后台仍在执行，只恢复原运行，不会重复提交任务。",
+            runId: target.run_id,
+            runStatus: run.status,
+            lastProgress: progress,
+            blocking: true,
+            canReconnect: false,
+          });
+          const stream = streamRef.current;
+          if (!stream) throw new Error("当前对话尚未准备好重连");
+          try {
+            await stream.joinStream(target.run_id, undefined, {
+              streamMode: ["values", "messages-tuple", "custom"],
+            });
+          } catch (error) {
+            // joinStream 的 onError 已安排一次原 run 核对；若该核对先行，这里不覆盖它。
+            if (generation !== recoveryGenerationRef.current) return;
+            setRunRecovery({
+              kind: "unknown",
+              title: "重连失败，后台状态待确认",
+              detail: normalizeRunError(error) || "无法恢复原运行连接，请点击下方按钮重新核对。",
+              runId: target.run_id,
+              runStatus: run.status,
+              lastProgress: progress,
+              blocking: true,
+              canReconnect: true,
+            });
+          }
+          return;
+        }
+        setRunRecovery({
+          kind: "background-running",
+          title: "连接中断，但原任务仍在后台执行",
+          detail: `自动重连已尝试 ${MAX_AUTO_RECONNECT_ATTEMPTS} 次，未提交新任务。你可以手动重连原任务；不会因等待时长而判它失败。`,
+          runId: target.run_id,
+          runStatus: run.status,
+          lastProgress: progress,
+          blocking: true,
+          canReconnect: true,
+        });
+        return;
+      }
+
+      activeRunRef.current = null;
+      if (run.status === "error" || run.status === "timeout") {
+        const streamError = normalizeRunError(streamRef.current?.error);
+        const statusText = run.status === "timeout"
+          ? "AI 服务已将原任务标记为超时（timeout）。"
+          : "AI 服务已将原任务标记为失败（error）。";
+        setRunRecovery({
+          kind: "failed",
+          title: run.status === "timeout" ? "原任务已超时停止" : "原任务执行失败",
+          detail: `${statusText}${streamError ? ` ${streamError}` : " 请结合 worker 日志核对具体异常；系统没有自动重放任务。"}`,
+          runId: target.run_id,
+          runStatus: run.status,
+          lastProgress: progress,
+          blocking: false,
+          canReconnect: false,
+        });
+      } else {
+        // success / interrupted：以真实终态收尾，清除仅为断流准备的提示。
+        setTransportResolved(true);
+        setRunRecovery(null);
+      }
+      onHistoryRevalidate?.();
+    } catch (error) {
+      if (generation !== recoveryGenerationRef.current) return;
+      // 查询失败不能推出 run 已失败，也不能推出它仍在跑；明确标为 unknown。
+      activeRunRef.current = target;
+      setRunRecovery({
+        kind: "unknown",
+        title: "连接中断，暂时无法确认后台状态",
+        detail: `${normalizeRunError(error) || "无法查询原任务状态"}。请检查 AI 服务（:2026 与 worker）后重试；不会自动重复提交任务。`,
+        runId: target.run_id,
+        lastProgress: progress,
+        blocking: true,
+        canReconnect: true,
+      });
+    }
+  }, [client, onHistoryRevalidate, progressForNotice]);
+
+  const scheduleRunInspection = useCallback((
+    target: ChatRunMetadata,
+    reason: "finish" | "error" | "initial",
+  ) => {
+    if (target.thread_id !== currentThreadIdRef.current) return;
+    latestRunRef.current = target;
+    invalidateRunRecovery();
+    setRunRecovery({
+      kind: "checking",
+      title: reason === "error" ? "连接异常，正在核对原任务状态" : "正在确认原任务是否完成",
+      detail: "流连接已结束，正在读取原 run 的真实状态；暂时不会创建新任务。",
+      runId: target.run_id,
+      lastProgress: progressForNotice(),
+      blocking: true,
+      canReconnect: false,
+    });
+    // onFinish/onError 发生在 SDK finally(isLoading=false) 之前，下一拍再决定
+    // 是否 join，避免把 SDK 自己的重连误认成可重复重连。
+    recoveryTimerRef.current = setTimeout(() => {
+      void inspectRun(target, reason);
+    }, 0);
+  }, [inspectRun, invalidateRunRecovery, progressForNotice]);
+
+  const handleCreated = useCallback((run: ChatRunMetadata) => {
+    if (stoppedRunIdRef.current === run.run_id) return;
+    invalidateRunRecovery();
+    stoppedRunIdRef.current = null;
+    activeRunRef.current = run;
+    latestRunRef.current = run;
+    currentThreadIdRef.current = run.thread_id;
+    lastProgressRef.current = null;
+    reconnectAttemptsRef.current = 0;
+    setRunRecovery(null);
+    setTransportResolved(false);
+    onHistoryRevalidate?.();
+  }, [invalidateRunRecovery, onHistoryRevalidate]);
+
+  const handleMetadata = useCallback((data: unknown) => {
+    const event = data as { run_id?: unknown; thread_id?: unknown } | null;
+    if (typeof event?.run_id !== "string") return;
+    const targetThreadId = currentThreadIdRef.current
+      ?? latestRunRef.current?.thread_id
+      ?? (typeof event.thread_id === "string" ? event.thread_id : null);
+    if (!targetThreadId || targetThreadId !== currentThreadIdRef.current) return;
+    if (latestRunRef.current && latestRunRef.current.run_id !== event.run_id) return;
+    if (stoppedRunIdRef.current === event.run_id) return;
+    // 元数据可能晚于 finish/error 抵达，不能把已核对的终态重新标成活跃。
+    if (!streamRef.current?.isLoading) return;
+    const run = { run_id: event.run_id, thread_id: targetThreadId };
+    activeRunRef.current = run;
+    latestRunRef.current = run;
+    setTransportResolved(true);
+    setRunRecovery(null);
+  }, []);
+
+  const isIgnoredRunEvent = useCallback((run?: ChatRunMetadata) => {
+    if (!run) return false;
+    return run.thread_id !== currentThreadIdRef.current
+      || stoppedRunIdRef.current === run.run_id
+      || (latestRunRef.current != null && latestRunRef.current.run_id !== run.run_id);
+  }, []);
+
+  const handleError = useCallback((error: unknown, run?: ChatRunMetadata) => {
+    if (isIgnoredRunEvent(run)) return;
+    if (run) {
+      activeRunRef.current = run;
+      latestRunRef.current = run;
+    }
+    onHistoryRevalidate?.();
+    if (USER_STOPPED_ERROR.test(error instanceof Error ? error.message : String(error))) return;
+    const target = run ?? activeRunRef.current;
+    if (target) scheduleRunInspection(target, "error");
+  }, [isIgnoredRunEvent, onHistoryRevalidate, scheduleRunInspection]);
 
   // 处理流完成事件
-  const handleFinish = useCallback(() => {
+  const handleFinish = useCallback((_state: ThreadState<StateType>, run?: ChatRunMetadata) => {
+    if (isIgnoredRunEvent(run)) return;
     onHistoryRevalidate?.();
     // 检测是否创建了测试用例（通过检查最后的消息中是否包含工具调用）
     onTestCaseCreated?.();
-  }, [onHistoryRevalidate, onTestCaseCreated]);
+    const target = run ?? activeRunRef.current;
+    if (target) scheduleRunInspection(target, "finish");
+  }, [isIgnoredRunEvent, onHistoryRevalidate, onTestCaseCreated, scheduleRunInspection]);
+
+  // 传输边沿的兜底放在 useStream 返回后注册，确保只消费真实的 SDK 状态。
+
+  const reconnectRun = useCallback(() => {
+    const target = activeRunRef.current ?? latestRunRef.current;
+    if (!target || target.thread_id !== currentThreadIdRef.current) return;
+    setRunRecovery({
+      kind: "checking",
+      title: "正在重新核对原任务",
+      detail: "只会重连同一个 run，不会再次发送任务正文。",
+      runId: target.run_id,
+      lastProgress: progressForNotice(),
+      blocking: true,
+      canReconnect: false,
+    });
+    void inspectRun(target, "manual");
+  }, [inspectRun, progressForNotice]);
+
+  React.useEffect(() => () => invalidateRunRecovery(), [invalidateRunRecovery]);
 
   // dsh runtime 模式下,dsh driver 通过 StreamWriter 把每个 tool_call / text /
   // thinking 推到 langgraph "custom" channel(后端 dsh_driver_generic._dsh_runner_node
@@ -311,6 +686,7 @@ export function useChat({
       const currentThreadKey: string | null = (data.thread_id as string | undefined) ?? (data.session_id as string | undefined) ?? null;
       if (dshTraceRef.current.threadKey !== currentThreadKey) {
         dshTraceRef.current = { threadKey: currentThreadKey, lines: [] };
+        lastProgressRef.current = null;
       }
 
       // 决定当前一行的标题(被覆盖)
@@ -364,6 +740,10 @@ export function useChat({
           ].join("\n")
         : "";
       const body = `⏳ ${currentTitle}${traceBlock}`;
+      lastProgressRef.current = {
+        title: currentTitle,
+        events: allLines.length,
+      };
 
       const msg: Message = {
         id: DSH_EPHEMERAL_ID,
@@ -391,16 +771,32 @@ export function useChat({
     onThreadId: setThreadId,
     defaultHeaders: { "x-auth-scheme": "langsmith" },
     fetchStateHistory: true,
-    // Revalidate thread list when stream finishes, errors, or creates new thread
+    // 流结束只触发原 run 核对；恢复由 inspection 决定，不能重新 submit。
     onFinish: handleFinish,
-    onError: onHistoryRevalidate,
-    onCreated: onHistoryRevalidate,
+    onError: handleError,
+    onCreated: handleCreated,
+    onMetadataEvent: handleMetadata,
     onCustomEvent: handleDshProgress,
     ...(thread ? { thread } : {}),
   });
+  streamRef.current = stream;
+
+  // SDK 刷新 /history 先于 finish；断网时该请求可能先失败，使回调拿不到 run
+  // 元数据。以已创建 run 的 loading 边沿兜底，不依赖 vendor/SDK 内部的通知顺序。
+  // 主动 stop 与切 thread 会先清空 activeRunRef，因此不会被此 effect 自动重连。
+  const previousLoadingRef = useRef(false);
+  React.useEffect(() => {
+    const wasLoading = previousLoadingRef.current;
+    previousLoadingRef.current = stream.isLoading;
+    if (!wasLoading || stream.isLoading || runRecovery) return;
+    const target = activeRunRef.current;
+    if (target) scheduleRunInspection(target, stream.error ? "error" : "finish");
+  }, [runRecovery, scheduleRunInspection, stream.error, stream.isLoading]);
 
   const sendMessage = useCallback(
     (content: string) => {
+      if (runRecovery?.blocking) return;
+      prepareNewSubmission();
       const newMessage: Message = { id: uuidv4(), type: "human", content };
 
       // 从 assistant config 中提取 context 信息;undefined/空串不覆盖 env 默认值
@@ -414,6 +810,8 @@ export function useChat({
       const agentContext: Record<string, any> = {
         ...getDefaultAgentContext(),
         ...overrides,
+        // 用户在输入框里显式选的模型优先级最高：assistant 自带 configurable 不能盖掉它。
+        ...llmContextOverride,
       };
 
       // LangGraph 0.6+ 服务端拒绝同时携带 config.configurable 与 context,
@@ -441,7 +839,7 @@ export function useChat({
       // Update thread list immediately when sending a message
       onHistoryRevalidate?.();
     },
-    [stream, activeAssistant?.config, onHistoryRevalidate]
+    [stream, activeAssistant?.config, onHistoryRevalidate, prepareNewSubmission, runRecovery?.blocking, llmContextOverride]
   );
 
   const runSingleStep = useCallback(
@@ -451,6 +849,8 @@ export function useChat({
       isRerunningSubagent?: boolean,
       optimisticMessages?: Message[]
     ) => {
+      if (runRecovery?.blocking) return;
+      prepareNewSubmission();
       if (checkpoint) {
         stream.submit(undefined, {
           ...(optimisticMessages
@@ -469,7 +869,7 @@ export function useChat({
         );
       }
     },
-    [stream, activeAssistant?.config]
+    [stream, activeAssistant?.config, prepareNewSubmission, runRecovery?.blocking]
   );
 
   const setFiles = useCallback(
@@ -484,9 +884,21 @@ export function useChat({
 
   const continueStream = useCallback(
     (hasTaskToolCall?: boolean) => {
+      if (runRecovery?.blocking) return;
+      prepareNewSubmission();
       stream.submit(undefined, {
         config: {
           ...(activeAssistant?.config || {}),
+          // 「继续」是新的一轮：沿用输入框里选中的模型；未选时不加 configurable，
+          // 保持原来跟随平台默认的行为。
+          ...(Object.keys(llmContextOverride).length
+            ? {
+                configurable: {
+                  ...((activeAssistant?.config?.configurable as Record<string, any>) || {}),
+                  ...llmContextOverride,
+                },
+              }
+            : {}),
           recursion_limit: 400,
         },
         ...(hasTaskToolCall
@@ -496,27 +908,35 @@ export function useChat({
       // Update thread list when continuing stream
       onHistoryRevalidate?.();
     },
-    [stream, activeAssistant?.config, onHistoryRevalidate]
+    [stream, activeAssistant?.config, onHistoryRevalidate, prepareNewSubmission, runRecovery?.blocking, llmContextOverride]
   );
 
   const markCurrentThreadAsResolved = useCallback(() => {
+    if (runRecovery?.blocking) return;
+    prepareNewSubmission();
     stream.submit(null, { command: { goto: "__end__", update: null } });
     // Update thread list when marking thread as resolved
     onHistoryRevalidate?.();
-  }, [stream, onHistoryRevalidate]);
+  }, [stream, onHistoryRevalidate, prepareNewSubmission, runRecovery?.blocking]);
 
   const resumeInterrupt = useCallback(
     (value: any) => {
+      if (runRecovery?.blocking) return;
+      prepareNewSubmission();
       stream.submit(null, { command: { resume: value } });
       // Update thread list when resuming from interrupt
       onHistoryRevalidate?.();
     },
-    [stream, onHistoryRevalidate]
+    [stream, onHistoryRevalidate, prepareNewSubmission, runRecovery?.blocking]
   );
 
   const stopStream = useCallback(() => {
-    stream.stop();
-  }, [stream]);
+    // 用户取消不需自动重连；后台取消由 SDK 继续负责，不把 AbortError 当成失败。
+    const stoppingRun = activeRunRef.current ?? latestRunRef.current;
+    stoppedRunIdRef.current = stoppingRun?.run_id ?? null;
+    prepareNewSubmission();
+    void stream.stop();
+  }, [stream, prepareNewSubmission]);
 
   const runError = React.useMemo(() => normalizeRunError(stream.error), [stream.error]);
 
@@ -564,17 +984,16 @@ export function useChat({
 
   React.useEffect(() => {
     // 三个前置:disable 状态/正在流入/没 send 通道 → 都不动作
-    if (!stream || stream.isLoading) return;
+    if (!stream || stream.isLoading || runRecovery) return;
     if (!activeAssistant?.assistant_id) return;
-    if (autoContinueInFlightRef.current) return;
 
     const last = stream.messages[stream.messages.length - 1] as Message | undefined;
     if (!last || last.type !== "ai") {
-      // 最后一条不是 AI(可能是刚乐观 submit 的 human "继续") →
-      // 上一轮触发的 inFlight 可以放手了,等下一轮 AI 完成再说。
+      // 先观察乐观 human“继续”，释放上一轮 inFlight，不能在前面提前 return。
       autoContinueInFlightRef.current = false;
       return;
     }
+    if (autoContinueInFlightRef.current) return;
 
     const text = messageToText(last);
     const hitsLimit = AUTO_CONTINUE_LIMIT_PATTERN.test(text);
@@ -589,9 +1008,7 @@ export function useChat({
     }
 
     if (autoContinueCountRef.current >= AUTO_CONTINUE_MAX_PER_THREAD) {
-      console.warn(
-        `[useChat] auto-continue hit per-thread ceiling ${AUTO_CONTINUE_MAX_PER_THREAD}, giving up`
-      );
+      // 保留可渲染的 autoContinueIterations；界面必须告知用户已停手，而非静默等待。
       return;
     }
 
@@ -619,6 +1036,7 @@ export function useChat({
     };
     const { configurable: _configurable, ...restConfig } =
       (activeAssistant?.config ?? {}) as Record<string, any>;
+    prepareNewSubmission();
     stream.submit(
       { messages: [newMessage] },
       {
@@ -630,7 +1048,7 @@ export function useChat({
       }
     );
     onHistoryRevalidate?.();
-  }, [stream, stream?.messages, stream?.isLoading, activeAssistant, threadId, messageToText, onHistoryRevalidate]);
+  }, [stream, stream?.messages, stream?.isLoading, activeAssistant, threadId, messageToText, onHistoryRevalidate, prepareNewSubmission, runRecovery]);
 
   const resetAutoContinue = React.useCallback(() => {
     autoContinueCountRef.current = 0;
@@ -644,16 +1062,22 @@ export function useChat({
   // 把 messages 清空。stream.clear 是干净的(它把整个 streaming state reset 到
   // initialValues),等价于 2026-11-11 当初用 key=threadId 强 remount 想达到的效果。
   const newChat = useCallback(() => {
+    prepareNewSubmission();
     sdkSyncedThreadIdRef.current = null;
     resetAutoContinue();
     setThreadId(null);
-  }, [setThreadId, resetAutoContinue]);
+  }, [setThreadId, resetAutoContinue, prepareNewSubmission]);
+
+  const autoContinueLimitReached = autoContinueIterations >= AUTO_CONTINUE_MAX_PER_THREAD;
 
   return {
     stream,
-    runError,
+    runError: runRecovery || transportResolved ? null : runError,
+    runRecovery,
+    reconnectRun,
     newChat,
     autoContinueIterations,
+    autoContinueLimitReached,
     resetAutoContinue,
     todos: stream.values.todos ?? [],
     files: stream.values.files ?? {},
@@ -671,5 +1095,12 @@ export function useChat({
     stopStream,
     markCurrentThreadAsResolved,
     resumeInterrupt,
+    // 输入框右下角模型选择器的状态与操作
+    llmSelection,
+    setLLMSelection,
+    llmOptions,
+    llmActiveDefault,
+    llmOptionsLoading,
+    llmOptionsError,
   };
 }

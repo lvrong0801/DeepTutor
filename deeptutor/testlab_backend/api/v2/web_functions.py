@@ -81,6 +81,27 @@ class CreateWebSubFunctionRequest(BaseModel):
 
 # pylint: disable  MS80OmFIVnBZMlhsa0pYb2phTTZRMHhvTnc9PTplNDAwMmJjOQ==
 
+class WebSubFunctionOrderItem(BaseModel):
+    """排序前的场景身份与当前版本位置，由原子服务负责校验。"""
+
+    id: str
+    sort_order: str
+
+
+class WebSubFunctionOrderRequest(BaseModel):
+    """同一分组内的完整排序请求，不接受逐项覆盖其他场景。"""
+
+    folder_id: Optional[str] = None
+    function_id: Optional[str] = None
+    items: list[WebSubFunctionOrderItem]
+
+
+class DeleteWebSubFunctionRequest(BaseModel):
+    """明确确认删除当前项目中的场景及其专属成果"""
+    confirm: bool = False
+    expected_identifier: Optional[str] = None
+
+
 class UpdateWebSubFunctionRequest(BaseModel):
     """更新 Web 子功能请求"""
     display_name: Optional[str] = None
@@ -203,6 +224,26 @@ async def create_web_sub_function(
     return SuccessResponse(data=result, message="Web 子功能创建成功")
 
 
+@router.put(
+    "/sub-functions/order",
+    response_model=SuccessResponse,
+    summary="原子保存 Web 子功能顺序",
+    description="按文件夹或功能分组保存完整顺序，不能跨项目或覆盖其他分组。",
+)
+async def reorder_web_sub_functions(
+    project_identifier: str,
+    request: WebSubFunctionOrderRequest,
+    service: WebFunctionServiceDep,
+):
+    result = await service.reorder_web_sub_functions(
+        project_identifier=project_identifier,
+        items=[item.model_dump() for item in request.items],
+        folder_id=request.folder_id,
+        function_id=request.function_id,
+    )
+    return SuccessResponse(data=result, message="Web 子功能顺序保存成功")
+
+
 @router.get(
     "/sub-functions/{sub_function_id}",
     response_model=SuccessResponse,
@@ -246,11 +287,19 @@ async def update_web_sub_function(
     description="删除指定的 Web 子功能",
 )
 async def delete_web_sub_function(
+    project_identifier: str,
     sub_function_id: str,
     service: WebFunctionServiceDep,
+    request: Optional[DeleteWebSubFunctionRequest] = None,
 ):
-    """删除 Web 子功能"""
-    result = await service.delete_web_sub_function(sub_function_id=sub_function_id)
+    """先盘点；仅在明确确认后备份并删除选中的场景及其专属成果。"""
+    confirmation = request or DeleteWebSubFunctionRequest()
+    result = await service.delete_web_sub_function(
+        project_identifier=project_identifier,
+        sub_function_id=sub_function_id,
+        confirm=confirmation.confirm,
+        expected_identifier=confirmation.expected_identifier,
+    )
     return SuccessResponse(data=result)
 
 
@@ -462,22 +511,21 @@ async def generate_tests_for_sub_function(
     prompt = (
         f"项目 {project_identifier}, Web 子功能 {sub_fn.identifier}「{sub_fn.display_name}」"
         f" (sub_function_id={sub_function_id});\n\n"
-        "请完成 web 测试用例生成,严格走标准管线:\n"
-        "1. 调 get_sub_function_details 获取完整定义\n"
-        "2. **前置条件**: 显式提取 custom_config.precondition + test_data.precondition,\n"
-        "   必须在测试计划「前置条件」段写出,在用例 JSON 的 preconditions 字段填同值,\n"
-        "   在 conftest.py 用 logged_page fixture 带前置 setup 落实\n"
-        "3. **可见模式双探索**: web_execution_mode=headful 时,分别使用 BrowserSkill 和\n"
-        "   Playwright MCP 探索同一目标页面。BrowserSkill 只操作本会话创建的任务 tab,\n"
-        "   结束后停止该会话;不启动、停止或重启日常 Chrome。Playwright 使用独立有头\n"
-        "   Chrome 会话复核定位器。两类工具都必须取得真实页面结果,失败须准确报告,\n"
-        "   不得用脚本保存或另一类工具结果冒充双探索\n"
-        "4. 用 web_planner 生成测试计划(markdown)\n"
-        "5. 生成至少 5 条 pytest 测试用例,每条 preconditions 字段一致\n"
-        "6. 调 save_web_test_cases 落库\n"
-        "7. 生成 conftest.py + test_*.py 完整脚本,fixture 名 logged_page,凭证用 runtime_get 取数据集\n"
-        "8. 调 save_web_test_script 落库\n"
-        "9. headful 模式必须调 run_webtest_suite(headless=False) 正式试跑;\n"
+        "请先加载 orchestrator，并完成 web 测试用例生成:\n"
+        "1. 调 get_sub_function_details 获取完整定义；已有脚本先读当前成果，复用可直接运行的\n"
+        "   登录依赖与导航。新增案例只探索新增未知步骤，保留其他有效用例；仅执行不重探\n"
+        "2. **前置条件**: 显式提取 custom_config.precondition + test_data.precondition，\n"
+        "   必须在测试计划、用例 preconditions 和实际 fixture/helper 中一致落实。\n"
+        "   依赖登录成功案例不允许只写文字，脚本必须 import 调用真实的共享前置实现\n"
+        "3. **探索**: 仅未知步骤进入 explorer。BrowserSkill 优先；只有 daemon、扩展、连接或\n"
+        "   会话创建等通道不可用时才单次切换 Playwright，不要求两类浏览器各探索一遍。\n"
+        "   BrowserSkill 只操作本会话任务 tab，结束后停止该会话，不操作日常 Chrome\n"
+        "4. 用 planner 生成/补充测试计划(markdown)，用 case-designer 设计一致的结构化案例\n"
+        "5. 调 save_web_test_cases 落库；首次生成按需求给出足够有效案例，覆盖增量新增不限定 5 条\n"
+        "6. generator 用既有 fixture/helper 与真实定位器生成 Python+Playwright+pytest+Allure\n"
+        "   完整脚本；凭证由 runtime_get 读取，不把 Agent 逐步操作写成正式执行步骤\n"
+        "7. 调 save_web_test_script 落库；已有脚本先读 content_version 并保留仍有效用例\n"
+        "8. headful 模式必须调 run_webtest_suite(headless=False) 正式试跑;\n"
         "   headless 模式调 run_webtest_suite(headless=True),核对真实运行结果\n"
         f"{extra}\n\n"
         "完成后输出: save_web_test_cases 返回的 attachment_id + total_test_cases 数。"
@@ -502,9 +550,11 @@ async def generate_tests_for_sub_function(
                 "user_id": str(current_user.id),
                 "project_id": str(project.id),
                 "web_execution_mode": request.web_execution_mode,
+                "sub_function_id": str(sub_function_id),
             }},
             "context": {
                 "project_identifier": project_identifier,
+                "sub_function_id": str(sub_function_id),
                 "current_user_id": str(current_user.id),
                 "user_id": str(current_user.id),
                 "project_id": str(project.id),

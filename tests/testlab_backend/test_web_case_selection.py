@@ -388,19 +388,28 @@ async def test_tool_returns_failed_selection_instead_of_fabricating_full_suite()
     identifier = uuid4()
     session = AsyncMock()
     session.get = AsyncMock(side_effect=[
-        SimpleNamespace(id=identifier, project_id=uuid4(), script_language="python", base_url=None),
+        SimpleNamespace(
+            id=identifier, project_id=uuid4(), script_language="python",
+            script_path="suite.py", base_url=None,
+        ),
         SimpleNamespace(),
     ])
+    aggregate = AsyncMock()
     with patch(
         "deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools.async_session_factory"
-    ) as factory, patch.object(runner, "execute_web_suite", new=AsyncMock(return_value={
-        "status": "failed", "selection_mode": "single_case",
-        "selected_cases": ["test_super_admin_login_success"], "resolved_case_count": 2,
-    })):
+    ) as factory, patch.object(
+        runner, "resolve_script", return_value=Path("suite.py"),
+    ), patch.object(
+        runner, "_resolve_selection", new=AsyncMock(side_effect=ValueError("同名选择有歧义")),
+    ), patch(
+        "deeptutor.testlab_backend.services.test_execution_aggregation.execute_web_suites", aggregate,
+    ):
         factory.return_value.__aenter__.return_value = session
         result = await run_webtest_suite.coroutine(
             str(identifier), case_name="test_super_admin_login_success",
         )
-    assert result["success"] is False and result["status"] == "failed"
+    assert result["success"] is False and result["execution_started"] is False
     assert result["selection_mode"] == "single_case"
-    assert result["resolved_case_count"] == 2
+    assert result["selected_cases"] == ["test_super_admin_login_success"]
+    assert result["cases_fabricated"] is False and "歧义" in result["error"]
+    aggregate.assert_not_awaited()

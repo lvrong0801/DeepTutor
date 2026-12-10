@@ -126,7 +126,7 @@ export function packageStandaloneAssets(sourceRoot, distDir) {
         return (
           first !== "pdfjs" ||
           second === undefined ||
-          !second.startsWith(".stale-")
+          ![".stale-", ".failed-"].some((prefix) => second.startsWith(prefix))
         );
       },
     });

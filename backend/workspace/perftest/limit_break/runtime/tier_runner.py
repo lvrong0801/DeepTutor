@@ -21,6 +21,8 @@ import os
 import shutil
 import sys
 import time
+from pathlib import Path, PurePosixPath
+from datetime import datetime, timezone
 import traceback
 import base64
 import pickle
@@ -46,6 +48,25 @@ def _usage_observed(value):
                for chunk in _response_chunks(value))
 
 
+def _stream_integrity_observed(value):
+    """Nonauthentication/parse success must still have explicit finish and EOF/DONE."""
+    chunks = _response_chunks(value)
+    if not chunks:
+        return False
+    terminal = False
+    finish = False
+    for chunk in chunks:
+        if chunk == "[DONE]" or chunk in (b"data: [DONE]", "data: [DONE]"):
+            terminal = True
+        if isinstance(chunk, dict):
+            response = chunk.get("response")
+            if response in ("[DONE]", "data: [DONE]") or chunk.get("data") == "[DONE]":
+                terminal = True
+            for choice in chunk.get("choices") or []:
+                finish |= bool(choice.get("finish_reason"))
+    return terminal and finish
+
+
 def _cached_tokens(value):
     usage = None
     for chunk in _response_chunks(value):
@@ -60,12 +81,18 @@ def _cached_tokens(value):
         cached = usage.get("prompt_cache_hit_tokens")
     return max(0, int(cached)) if cached is not None else None
 
+
 for _k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"):
     os.environ.pop(_k, None)
 os.environ["NO_PROXY"] = "*"
 os.environ["no_proxy"] = "*"
 
 RESULT_PREFIX = "PERF_RESULT_JSON::"
+
+
+def result_contract(plan):
+    from validate_tier import result_contract as shared_contract
+    return shared_contract(plan)
 
 
 def _find_db(outputs_dir, name):
@@ -80,157 +107,10 @@ def _find_db(outputs_dir, name):
 
 
 def compute_db_metrics(db_path, discard_s=0, measure_s=None, slo=None, wall_t0=None):
-    """从同一逐请求库计算全窗或稳态指标；多 shard 共用这个算法."""
-    """从逐请求库重算"稳态窗"指标: 丢弃前 discard_s 秒(冷 KV cache/队列填充),
-    只统计其后 measure_s 秒。
-
-    依据(2026-11-06 用 30min 水位档实测): 首个 5min 的 TTFT p95 比稳态高 3%~67%
-    (GLM c259: 1068ms → 638ms), 5min 之后各 5min 窗极差 ≤6.6%。所以先弃用再统计,
-    否则报告里的 P95 是被冷启动污染过的。
-    """
-    import sqlite3
-    import statistics
-    con = sqlite3.connect(db_path)
-    try:
-        rows = [dict(zip(
-            ("start", "completed", "ttft", "lat", "out", "ok", "inp", "tpot", "response", "itls"), r))
-            for r in con.execute(
-                "select start_time, completed_time, first_chunk_latency, latency, "
-                "completion_tokens, success, prompt_tokens, time_per_output_token, "
-                "response_messages, inter_token_latencies from result")]
-    finally:
-        con.close()
-    rows = [r for r in rows if r["start"] is not None and r["completed"] is not None]
-    if not rows:
-        return None
-    t0 = min(r["start"] for r in rows)
-    lo = t0 + discard_s
-    hi = lo + float(measure_s) if measure_s else None
-    sel = [r for r in rows if lo <= r["completed"] < (hi if hi is not None else float("inf"))]
-    actual_hi = max(r["completed"] for r in sel) if sel else lo
-    if measure_s:
-        # Keep the published steady window fixed; wall-clock drift is recorded separately.
-        if actual_hi < hi - 5:
-            return {"window_s": 0, "discard_s": discard_s, "measure_s": measure_s,
-                    "requests": 0, "insufficient_window": True,
-                    "window_end_short_s": round(hi - actual_hi, 1)}
-    span = float(measure_s or max(1, actual_hi - lo))
-    if not sel:
-        return {"window_s": 0.0, "discard_s": discard_s, "requests": 0,
-                "insufficient_window": True}
-    ok = [r for r in sel if r["ok"]]
-    ttft = sorted(r["ttft"] * 1000 for r in ok if r["ttft"] is not None)
-    lat = sorted(r["lat"] * 1000 for r in ok if r["lat"] is not None)
-    tpot = []
-    for r in ok:
-        if r["tpot"] is not None:
-            tpot.append(float(r["tpot"]) * 1000)
-        elif r["lat"] is not None and r["ttft"] is not None and (r["out"] or 0) > 1:
-            tpot.append((r["lat"] - r["ttft"]) * 1000 / (r["out"] - 1))
-    tpot.sort()
-    tok = sum(r["out"] or 0 for r in ok)
-    in_tok = sum(r["inp"] or 0 for r in ok)
-    cached_values = [_cached_tokens(r["response"]) for r in ok]
-    cached = sum(value for value in cached_values if value is not None)
-    usage_rows = [r for r in ok if _usage_observed(r["response"])]
-    throughput = [r for r in ok if r["lat"] is not None and (r["out"] or 0) > 0]
-    itls = []
-    itl_source = "逐请求 inter_token_latencies"
-    for r in ok:
-        try:
-            samples = json.loads(r["itls"]) if isinstance(r["itls"], str) else (r["itls"] or [])
-            itls.extend(float(x) * 1000 for x in samples)
-        except (ValueError, TypeError):
-            pass
-    if not itls:
-        itls = [(r["lat"] * 1000) / r["out"] for r in throughput if r["out"] > 0]
-        itl_source = "E2E latency/output_tokens 复算，非原始 ITL 序列"
-    slo = slo or {}
-    def row_tpot(r):
-        return (float(r["tpot"]) if r["tpot"] is not None
-                else ((r["lat"] - r["ttft"]) / (r["out"] - 1)
-                      if r["lat"] is not None and r["ttft"] is not None and (r["out"] or 0) > 1
-                      else None))
-
-    goodput_rows = [r for r in ok if r["ttft"] is not None and r["lat"] is not None
-                    and r["ttft"] * 1000 <= (slo.get("ttft_p99_ms") or float("inf"))
-                    and (slo.get("e2e_p95_ms") is None
-                         or r["lat"] * 1000 <= slo["e2e_p95_ms"])
-                    and row_tpot(r) is not None
-                    and row_tpot(r) * 1000 <= (slo.get("tpot_p99_ms") or float("inf"))]
-
-    def pct(v, p):
-        return v[min(len(v) - 1, int(round(p * (len(v) - 1))))] if v else None
-
-    # EvalScope 当前用 monotonic 秒入库，JSON t_start 用 epoch 秒。
-    # 速率/窗口选择必须用原时间轴；对外/Grafana 仅映射时间字段，不拼接或改写原始库。
-    epoch_t0 = float(t0 if wall_t0 is None else wall_t0)
-    epoch_delta = epoch_t0 - t0
-    return {
-        "window_s": round(span, 1), "t_start": epoch_t0, "t_steady_start": lo + epoch_delta,
-        "t_steady_end": hi + epoch_delta if hi is not None else None,
-        "t_end": actual_hi + epoch_delta,
-        "raw_t_start": t0, "raw_t_steady_start": lo,
-        "raw_t_steady_end": hi, "raw_t_end": actual_hi,
-        "time_origin": "runner_wall_t0_aligned_to_sqlite_min_start",
-        "discard_s": discard_s,
-        "measure_s": measure_s, "selection": "completed_in_steady_window",
-        "requests": len(sel), "success": len(ok), "failed_requests": len(sel) - len(ok),
-        "errors": len(sel) - len(ok),
-        "error_rate": round((len(sel) - len(ok)) * 100 / len(sel), 2),
-        "rps": round(len(sel) / span, 2), "out_tok_per_s": round(tok / span, 1),
-        "in_tok_per_s": round(in_tok / span, 1), "input_tok_s": round(in_tok / span, 1),
-        "tok_s": round(tok / span, 1), "total_tok_s": round((tok + in_tok) / span, 1),
-        "total_tok_per_s": round((tok + in_tok) / span, 1),
-        "out_tok_total": tok, "in_tok_total": in_tok,
-        "avg_lat_ms": round(statistics.mean(lat), 1) if lat else None,
-        "lat_min_ms": round(min(lat), 1) if lat else None,
-        "lat_max_ms": round(max(lat), 1) if lat else None,
-        "p50_ms": round(pct(lat, 0.50), 1) if lat else None,
-        "p95_ms": round(pct(lat, 0.95), 1) if lat else None,
-        "p99_ms": round(pct(lat, 0.99), 1) if lat else None,
-        "ttft_avg_ms": round(statistics.mean(ttft), 1) if ttft else None,
-        "ttft_p95_ms": round(pct(ttft, 0.95), 1) if ttft else None,
-        "ttft_p99_ms": round(pct(ttft, 0.99), 1) if ttft else None,
-        "lat_p95_ms": round(pct(lat, 0.95), 1) if lat else None,
-        "lat_p99_ms": round(pct(lat, 0.99), 1) if lat else None,
-        "e2e_p95_ms": round(pct(lat, 0.95), 1) if lat else None,
-        "e2e_p99_ms": round(pct(lat, 0.99), 1) if lat else None,
-        "tpot_avg_ms": round(statistics.mean(tpot), 2) if tpot else None,
-        "itl_avg_ms": round(statistics.mean(itls), 2) if itls else None,
-        "tpot_samples": len(tpot),
-        "tpot_source": ("逐请求 time_per_output_token"
-                        if sum(r["tpot"] is not None for r in ok) == len(ok)
-                        else "混合：直采 TPOT + 可复算的 (latency-TTFT)/(output_tokens-1) 补充"),
-        "itl_source": itl_source,
-        "itl_samples": len(itls),
-        "cache_usage_observed": bool(ok) and all(
-            _usage_observed(r["response"])
-            or r["inp"] is not None and r["out"] is not None for r in ok),
-        "usage_observed_success": len([r for r in ok if _usage_observed(r["response"])
-                                       or r["inp"] is not None and r["out"] is not None]),
-        "usage_missing_success": len([r for r in ok if not _usage_observed(r["response"])
-                                      and (r["inp"] is None or r["out"] is None)]),
-        "cache_usage_observed_success": sum(value is not None for value in cached_values),
-        "cache_usage_missing_success": sum(value is None for value in cached_values),
-        "tpot_p95_ms": round(pct(tpot, 0.95), 2) if tpot else None,
-        "tpot_p99_ms": round(pct(tpot, 0.99), 2) if tpot else None,
-        "avg_in_tokens": round(in_tok / len(ok), 1) if ok else None,
-        "avg_out_tokens": round(tok / len(ok), 1) if ok else None,
-        "avg_out_tok": round(tok / len(ok), 1) if ok else None,
-        "gen_rate_tok_s": round(statistics.mean(
-            [(r["out"] or 0) / r["lat"] for r in throughput]), 2) if throughput else None,
-        "kv_cache_hit_pct": round(cached * 100 / in_tok, 4) if in_tok else None,
-        "cached_tok_total": cached, "cache_measurement": "真实嵌套 usage；与全窗面板口径可能不同",
-        "errors_by_type": {"request_failed": len(sel) - len(ok)},
-        "goodput_slo_requests": len(goodput_rows),
-        "goodput_slo_input_tokens": sum(r["inp"] or 0 for r in goodput_rows),
-        "goodput_slo_output_tokens": sum(r["out"] or 0 for r in goodput_rows),
-        "goodput_slo_dimensions": ["ttft", "e2e", "tpot"],
-        "goodput_output_tok_s": round(sum(r["out"] or 0 for r in goodput_rows) / span, 2),
-        "goodput_input_tok_s": round(sum(r["inp"] or 0 for r in goodput_rows) / span, 2),
-        "goodput_total_tok_s": round(sum((r["inp"] or 0) + (r["out"] or 0) for r in goodput_rows) / span, 2),
-    }
+    """流式读取原 SQLite，原固定窗、SLO goodput 与缓存完整性合同不变。"""
+    from db_metrics_stream import compute_db_metrics as compute_stream_metrics, observe_usage_and_cache
+    return compute_stream_metrics(db_path, discard_s, measure_s, slo, wall_t0,
+                                  observations=observe_usage_and_cache)
 
 
 def steady_metrics(db_path, discard_s, measure_s=None, slo=None, wall_t0=None):
@@ -257,11 +137,13 @@ def main():
     plan = json.load(open(plan_path, encoding="utf-8"))
     slo_limits = {}
     if plan.get("slo_profile"):
-        try:
-            from slo_profiles import get_slo
-            slo_limits = get_slo(plan["slo_profile"])
-        except ImportError:
-            pass
+        from slo_profiles import get_slo
+        slo_limits = get_slo(plan["slo_profile"])
+    if plan.get("exploration_mode") == "capacity_scan":
+        from capacity_scan_policy import validate_plan
+        errors = validate_plan(plan, execution=True)
+        if errors:
+            raise RuntimeError("正式寻峰计划守卫失败: " + "; ".join(errors))
 
     from evalscope.perf.arguments import Arguments
     from evalscope.perf.main import run_perf_benchmark
@@ -298,26 +180,51 @@ def main():
     tier_dir = os.path.join(out_root, sid)
     os.makedirs(tier_dir, exist_ok=True)
 
-    # 2026-11-04 多 key 分片: plan 可带 api_keys 列表(网关按 key 限并发)。
+    # 多 key 分片按实际分发器标识命名；单实例即使原列表含多 key，也禁止误造 .k0。: plan 可带 api_keys 列表(网关按 key 限并发)。
     # evalscope 单进程只认一个 api_key, 无法按 worker 分 key —— 因此多 key 档位
     # 由 sweep_orchestrator 拆成多个子进程(每 key 一个)并发跑、结果合并, 见 orchestrator 的
     # multi-key 分支; 本 runner 按 env TIER_KEY_IDX 选 key(默认 0 = 老 plan 行为不变),
     # 且 name 加 key 后缀避免多 shard 同名目录撞 benchmark_data.db。
     keys = plan.get("api_keys") or []
-    key_suffix = ""
+    shard_index = int(os.environ.get("TIER_KEY_IDX") or 0)
+    key_suffix = f".k{shard_index}" if os.environ.get("TIER_MULTI_WORKER") == "1" else ""
     if keys:
-        idx = int(os.environ.get("TIER_KEY_IDX") or 0) % len(keys)
+        idx = shard_index % len(keys)
         plan = dict(plan)
         plan["api_key"] = keys[idx]
-        key_suffix = f".k{idx}"
-        print(f"[tier] multi-key: use key #{idx + 1}/{len(keys)}", flush=True)
+        key_suffix = f".k{idx}" if os.environ.get("TIER_MULTI_WORKER") == "1" else ""
+        print(f"[tier] key #{idx + 1}/{len(keys)}; isolated suffix={key_suffix or '(single-worker)'}", flush=True)
 
-    # 重测同一档位时必须清掉上次的 evalscope 产物: 同名目录里的 benchmark_data.db
-    # 已存在会让 evalscope 直接 FileExistsError 退出(实测 2026-11-03 复测即撞)。
-    # 只删本档自己的目录, 不影响其它档位 —— 这正是旧模板 rmtree(outputs) 的修正点。
+    # 归档重跑的同层次数据保护：只接受在结果根内的档案，且实际 SHA 与一次性授权必须一致。
+    manifest_rel = str((plan.get("rerun_evidence") or {}).get("manifest") or "")
+    manifest_path = Path(out_root, manifest_rel).resolve()
+    if manifest_rel:
+        if not manifest_rel.startswith("evidence_archive/"):
+            raise RuntimeError("归档必须从 evidence_archive/ 下核对，禁止任意路径")
+        try:
+            manifest_path.relative_to(Path(out_root).resolve() / "evidence_archive")
+            # 多 key 分片的 conc 是实际子并发（如 256），授权目标始终是原始
+            # 归档档 c512。先解析分发器注入的子进程令牌，绝不猜测分片所属档。
+            token_parts = os.environ.get("TIER_RERUN_OVERRIDE", "").split(":")
+            if (len(token_parts) != 4 or token_parts[0] != str(plan.get("run_id") or "")
+                    or token_parts[1] != sid or not token_parts[2].isdigit()):
+                raise RuntimeError("重跑 worker 缺本轮 run_id、原档 SID 与并发绑定")
+            original_conc = int(token_parts[2])
+            override = plan.get("rerun_evidence") or {}
+            from archive_interrupted_exact_tier import validate_archive
+            if (override.get("authorized_concurrency") != original_conc
+                    or not validate_archive(manifest_path, expected_sid=sid,
+                                            expected_conc=original_conc)):
+                raise RuntimeError("重跑归档身份、原档并发或路径核对失败")
+        except Exception as exc:
+            raise RuntimeError("重跑归档路径、文件身份或 SHA 校验失败") from exc
+    # 不再对旧 SQLite 做任何删除；无论有没有授权，归档后仍有残留都停下。
     stale = os.path.join(tier_dir, "evalscope", f"{sid}-c{conc}" + key_suffix)
     if os.path.isdir(stale):
-        shutil.rmtree(stale, ignore_errors=True)
+        os.environ.pop("TIER_RERUN_OVERRIDE", None)
+        # 归档迁移是管理员持锁后的独立动作；执行器绝不删除、改名或覆盖
+        # 旧目录。即使有计划授权，任何残留也说明前置步骤未完成。
+        raise RuntimeError("本档仍有原始 SQLite/worker 残留，保留并停下核验，禁止覆盖或删除")
 
     kwargs = dict(
         model=plan["model"],
@@ -367,7 +274,19 @@ def main():
           + (f" io={plan['io_profile']}({plan.get('io_in_tok')}/{plan.get('io_out_tok')})"
              if plan.get("io_profile") else ""), flush=True)
 
-    t0 = time.time()
+    if int(plan.get("duration") or 0) >= (
+            int(plan.get("discard_s") or 0) + int(plan.get("measure_s") or 0)) > 0:
+        t0 = time.time()
+        iso = datetime.fromtimestamp(t0, timezone.utc).isoformat()
+        print(f"[tier-context] event=start sid={sid} conc={conc} model={plan['model']} "
+              f"worker_pid={os.getpid()} dispatcher_pid={int(os.environ['TIER_DISPATCHER_PID'])} "
+              f"queue_pid={int(os.environ['TIER_QUEUE_PID'])} t_start_unix={t0!r} "
+              f"t_start_iso={iso} t_start_monotonic={time.monotonic()!r}", flush=True)
+        raw_sqlite = PurePosixPath(Path(
+            kwargs['outputs_dir'], kwargs['name']).resolve().as_posix()) / "parallel_*" / "benchmark_data.db"
+        print(f"raw_sqlite={raw_sqlite}", flush=True)
+    else:
+        t0 = time.time()
     try:
         results = run_perf_benchmark(Arguments(**kwargs))
     except Exception:
@@ -411,7 +330,8 @@ def main():
     payload = {
         "sid": sid,
         "concurrency": conc,
-        "concurrency_contract": "goodput-v1",
+        "concurrency_contract": result_contract(plan),
+        "model": plan["model"],
         "status": "completed",
         "wall_s": round(time.time() - t0, 1),
         # 起止 epoch 秒（2026-11-06 加）: 供 monitor/join_tiers.py 把服务端 Grafana 指标

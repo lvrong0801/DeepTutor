@@ -709,6 +709,9 @@ def test_source_frontend_defaults_to_cached_production_build(
     source_server.write_text("server", encoding="utf-8")
     (source_static / "client.js").write_text("client", encoding="utf-8")
     (source_build / "BUILD_ID").write_text("test-build", encoding="utf-8")
+    (source_build / launcher.SOURCE_BUILD_MARKER).write_text(
+        json.dumps({"fingerprint": "a" * 64}), encoding="utf-8",
+    )
 
     def ensure_build(path, npm, *, api_base, auth_enabled):
         # This helper's real contract is no return value. Returning a runtime
@@ -817,6 +820,10 @@ def test_source_production_build_is_reused_until_an_input_changes(
         (dist / "standalone").mkdir(parents=True, exist_ok=True)
         (dist / "BUILD_ID").write_text(f"build-{len(calls)}", encoding="utf-8")
         (dist / "standalone" / "server.js").write_text("", encoding="utf-8")
+        (dist / launcher.SOURCE_BUILD_MARKER).write_text(
+            json.dumps({"fingerprint": "a" * 64}),
+            encoding="utf-8",
+        )
         static = dist / "standalone" / launcher.SOURCE_PRODUCTION_DIST_DIR / "static"
         static.mkdir(parents=True, exist_ok=True)
         (static / "client.js").write_text(f"client-{len(calls)}", encoding="utf-8")
@@ -1168,6 +1175,17 @@ def test_windows_children_and_console_tools_allocate_no_console(
     assert [run["command"][0] for run in runs] == ["taskkill", "netstat", "npm"]
     for run in runs:
         assert run["kwargs"]["creationflags"] == 0x08000000, run["command"]
+
+
+def test_explicit_foreground_launch_keeps_child_output_diagnostics(monkeypatch) -> None:
+    """Only the explicit foreground diagnostic mode inherits a console."""
+    monkeypatch.setattr(launcher.os, "name", "nt")
+    monkeypatch.setattr(launcher.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.delenv("DEEPTUTOR_FOREGROUND_LAUNCH", raising=False)
+    assert launcher._no_window_kwargs() == {"creationflags": 0x08000000}
+
+    monkeypatch.setenv("DEEPTUTOR_FOREGROUND_LAUNCH", "1")
+    assert launcher._no_window_kwargs() == {"creationflags": 0}
 
 
 class _NoopThread:

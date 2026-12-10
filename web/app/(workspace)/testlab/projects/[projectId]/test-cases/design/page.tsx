@@ -9,7 +9,6 @@ import {
   CheckCircle2,
   Circle,
   ClipboardList,
-  Globe,
   History,
   Loader2,
   MessageSquare,
@@ -17,7 +16,6 @@ import {
   Play,
   RotateCcw,
   Square,
-  X,
 } from "lucide-react";
 import type { Assistant } from "@langchain/langgraph-sdk";
 
@@ -49,10 +47,11 @@ import {
   testcaseGenApi,
   streamTaskEvents,
   parseSourceFile,
-  parseSourceUrl,
+  getKnowledgeBaseStatus,
   SOURCE_FILE_ACCEPT,
   type GenTask,
-  type ParsedWebPage,
+  type KnowledgeBaseStatus,
+  type ParsedSourceFile,
   type SourceItem,
 } from "@/features/testlab/legacy/lib/api/testcase-gen";
 
@@ -81,6 +80,26 @@ interface CaseItem {
   design_methods?: string[];
 }
 
+/** 把解析覆盖情况写成一句人话:字数/页数,以及哪里没解析完整。 */
+function describeParseResult(result: ParsedSourceFile): { ok: boolean; text: string } {
+  const pages =
+    result.pages && result.pages_read !== undefined && result.pages_read !== result.pages
+      ? `共 ${result.pages} 页,解析 ${result.pages_read} 页`
+      : result.pages
+        ? `共 ${result.pages} 页`
+        : "";
+  const head = `已导入 ${result.filename}(${result.chars.toLocaleString()} 字${pages ? `,${pages}` : ""})`;
+  const warnings = [...(result.notes || [])];
+  if (result.truncated) {
+    warnings.push(
+      `原文 ${(result.total_chars ?? result.chars).toLocaleString()} 字,仅保留前 ${result.chars.toLocaleString()} 字`
+    );
+  }
+  return warnings.length > 0
+    ? { ok: false, text: `${head} · ${warnings.join(";")}` }
+    : { ok: true, text: head };
+}
+
 function SourceFileUpload({
   projectId,
   disabled,
@@ -100,10 +119,7 @@ function SourceFileUpload({
     try {
       const result = await parseSourceFile(projectId, file);
       onParsed(result.text);
-      setNote({
-        ok: true,
-        text: `已导入 ${result.filename}(${result.chars} 字${result.truncated ? ",超长已截断" : ""})`,
-      });
+      setNote(describeParseResult(result));
     } catch (error) {
       setNote({ ok: false, text: (error as Error).message });
     } finally {
@@ -138,10 +154,15 @@ function SourceFileUpload({
         {busy ? "解析中…" : "上传文档"}
       </button>
       <span className="text-xs text-muted-foreground/70">
-        支持 Word / PDF / Excel / 图片等
+        Word / PDF / Excel / 图片,PDF 按文本层解析,扫描页才走视觉识别
       </span>
       {note && (
-        <span className={cn("text-xs", note.ok ? "text-emerald-600" : "text-destructive")}>
+        <span
+          className={cn(
+            "text-xs",
+            note.ok ? "text-emerald-600" : "text-amber-600 dark:text-amber-500"
+          )}
+        >
           {note.text}
         </span>
       )}
@@ -149,108 +170,20 @@ function SourceFileUpload({
   );
 }
 
-function WebPageSourceInput({
-  projectId,
-  disabled,
-  onParsed,
-}: {
-  projectId: string;
-  disabled: boolean;
-  onParsed: (page: ParsedWebPage) => void;
-}) {
-  const [url, setUrl] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const [notes, setNotes] = React.useState<{ ok: boolean; text: string }[]>([]);
-  const [progress, setProgress] = React.useState<{ done: number; total: number } | null>(null);
-
-  const urlCount = React.useMemo(
-    () => url.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).length,
-    [url]
-  );
-
-  const handleFetch = async () => {
-    const urls = url.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (urls.length === 0 || busy) return;
-    setBusy(true);
-    setNotes([]);
-    setProgress({ done: 0, total: urls.length });
-    const seen = new Set<string>();
-    const results: { ok: boolean; text: string }[] = [];
-    for (const u of urls) {
-      if (seen.has(u)) {
-        results.push({ ok: false, text: `跳过重复:${u}` });
-        setNotes([...results]);
-        continue;
-      }
-      seen.add(u);
-      try {
-        const page = await parseSourceUrl(projectId, u);
-        onParsed(page);
-        results.push({
-          ok: true,
-          text: `已抓取「${page.title}」(${page.chars} 字${page.truncated ? ",超长已截断" : ""})`,
-        });
-      } catch (error) {
-        results.push({ ok: false, text: `${u}:${(error as Error).message}` });
-      }
-      setNotes([...results]);
-      setProgress((p) => (p ? { ...p, done: p.done + 1 } : p));
-    }
-    setUrl("");
-    setProgress(null);
-    setBusy(false);
-  };
-
-  return (
-    <div className="mt-1.5 space-y-1">
-      <div className="flex gap-1.5">
-        <Textarea
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          disabled={disabled || busy}
-          placeholder={"https://…\nhttps://…(每行一个,可一次粘贴多个公开页面)"}
-          className="min-h-[52px] text-xs"
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              void handleFetch();
-            }
-          }}
-        />
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={disabled || busy || urlCount === 0}
-          onClick={() => void handleFetch()}
-          className="h-8 shrink-0 self-end text-xs"
-        >
-          {busy ? (
-            <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-          ) : (
-            <Globe className="mr-1 h-3 w-3" />
-          )}
-          {busy
-            ? progress && progress.total > 1
-              ? `抓取中 ${progress.done}/${progress.total}…`
-              : "抓取中…"
-            : urlCount > 1
-              ? `抓取 ${urlCount} 个网页`
-              : "抓取网页"}
-        </Button>
-      </div>
-      {notes.map((n, i) => (
-        <p key={i} className={cn("text-xs", n.ok ? "text-emerald-600" : "text-destructive")}>
-          {n.text}
-        </p>
-      ))}
-    </div>
-  );
-}
-
-const STAGES_REVIEW = ["调研", "场景建模", "提取测试点"];
+const STAGES_REVIEW = ["调研", "目标范围界定", "场景建模", "提取测试点"];
 const STAGES_DIRECT = [...STAGES_REVIEW, "生成用例"];
 const TASKS_PAGE = 50;
+
+/** 目标范围界定结果:本次生成到底覆盖素材的哪些章节 */
+type ScopeInfo = {
+  keywords: string[];
+  matched: boolean;
+  match_level: string;
+  in_scope_sections: number;
+  total_sections: number;
+  excluded_titles: string[];
+  note: string;
+};
 
 export default function TestDesignPage() {
   const params = useParams();
@@ -278,10 +211,11 @@ export default function TestDesignPage() {
   const [mode, setMode] = React.useState<"review" | "direct">("review");
   const [objective, setObjective] = React.useState("");
   const [requirementText, setRequirementText] = React.useState("");
-  const [openapiText, setOpenapiText] = React.useState("");
   const [existingCasesText, setExistingCasesText] = React.useState("");
-  const [webPages, setWebPages] = React.useState<ParsedWebPage[]>([]);
-  const [kbEnabled, setKbEnabled] = React.useState(true);
+  // 知识库检索:默认打开,但必须先确认平台 RAG 真能检索,不通过就关掉并说明原因
+  const [kbEnabled, setKbEnabled] = React.useState(false);
+  const [kbStatus, setKbStatus] = React.useState<KnowledgeBaseStatus | null>(null);
+  const [kbChecking, setKbChecking] = React.useState(true);
   const [chatNotes, setChatNotes] = React.useState("");
   const [caseTypes, setCaseTypes] = React.useState<string[]>(["functional"]);
   const [priority, setPriority] = React.useState("");
@@ -295,6 +229,7 @@ export default function TestDesignPage() {
   const [points, setPoints] = React.useState<PointItem[]>([]);
   const [cases, setCases] = React.useState<CaseItem[]>([]);
   const [batchId, setBatchId] = React.useState("");
+  const [scope, setScope] = React.useState<ScopeInfo | null>(null);
   const [errorText, setErrorText] = React.useState("");
   const [taskId, setTaskId] = React.useState("");
 
@@ -308,13 +243,45 @@ export default function TestDesignPage() {
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
 
   const stages = mode === "review" ? STAGES_REVIEW : STAGES_DIRECT;
-  const canSubmit =
-    phase !== "running" &&
-    objective.trim().length > 0 &&
-    (requirementText.trim() ||
-      openapiText.trim() ||
-      existingCasesText.trim() ||
-      true);
+  const canSubmit = phase !== "running" && objective.trim().length > 0;
+
+  /** 实时确认 RAG 是否可用:可用则打开开关,不可用则关闭并把原因留在界面上 */
+  const refreshKbStatus = React.useCallback(async (): Promise<KnowledgeBaseStatus | null> => {
+    setKbChecking(true);
+    try {
+      const status = await getKnowledgeBaseStatus(projectId);
+      setKbStatus(status);
+      setKbEnabled(status.available);
+      return status;
+    } catch (error) {
+      const status: KnowledgeBaseStatus = {
+        available: false,
+        kb_name: null,
+        server_url: null,
+        reason: (error as Error).message || "知识库状态检查失败",
+        detail: null,
+      };
+      setKbStatus(status);
+      setKbEnabled(false);
+      return status;
+    } finally {
+      setKbChecking(false);
+    }
+  }, [projectId]);
+
+  const handleKbToggle = React.useCallback(
+    async (next: boolean) => {
+      if (!next) {
+        setKbEnabled(false);
+        return;
+      }
+      const status = await refreshKbStatus();
+      if (!status?.available) {
+        toast.error(status?.reason || "知识库未连通,已保持关闭");
+      }
+    },
+    [refreshKbStatus]
+  );
 
   const resetRun = React.useCallback(() => {
     stopRef.current?.();
@@ -326,6 +293,7 @@ export default function TestDesignPage() {
     setScenarios([]);
     setPoints([]);
     setCases([]);
+    setScope(null);
     setBatchId("");
     setErrorText("");
     setTaskId("");
@@ -335,16 +303,8 @@ export default function TestDesignPage() {
     const sources: SourceItem[] = [];
     if (requirementText.trim())
       sources.push({ kind: "requirement_text", payload: requirementText.trim() });
-    if (openapiText.trim())
-      sources.push({ kind: "openapi", payload: openapiText.trim() });
     if (existingCasesText.trim())
       sources.push({ kind: "existing_cases", payload: existingCasesText.trim() });
-    webPages.forEach((page) =>
-      sources.push({
-        kind: "web_page",
-        payload: { name: page.title || page.url, text: page.text },
-      })
-    );
     if (chatNotes.trim())
       sources.push({
         kind: "chat_notes",
@@ -354,7 +314,7 @@ export default function TestDesignPage() {
       });
     if (kbEnabled) sources.push({ kind: "knowledge_base", payload: "rag" });
     return sources;
-  }, [requirementText, openapiText, existingCasesText, webPages, chatNotes, kbEnabled]);
+  }, [requirementText, existingCasesText, chatNotes, kbEnabled]);
 
   const handleTranscript = React.useCallback((text: string) => {
     setChatNotes((prev) => (prev === text ? prev : text));
@@ -383,6 +343,17 @@ export default function TestDesignPage() {
               break;
             case "scenario_map":
               setScenarios((ev.scenarios as ScenarioItem[]) || []);
+              break;
+            case "scope":
+              setScope({
+                keywords: (ev.keywords as string[]) || [],
+                matched: Boolean(ev.matched),
+                match_level: String(ev.match_level || "none"),
+                in_scope_sections: Number(ev.in_scope_sections || 0),
+                total_sections: Number(ev.total_sections || 0),
+                excluded_titles: (ev.excluded_titles as string[]) || [],
+                note: String(ev.note || ""),
+              });
               break;
             case "test_point":
               if (ev.point) setPoints((prev) => [...prev, ev.point as PointItem]);
@@ -508,8 +479,10 @@ export default function TestDesignPage() {
       );
       if (running) attachTask(running.id);
     });
+    // 知识库开关默认打开,但只有探测通过才会真的打开
+    void refreshKbStatus();
     return () => stopRef.current?.();
-  }, [loadTasks, attachTask]);
+  }, [loadTasks, attachTask, refreshKbStatus]);
 
   return (
     <>
@@ -564,13 +537,16 @@ export default function TestDesignPage() {
 
           {/* 测试目标 */}
           <section>
-            <p className="mb-2 text-sm font-medium">测试目标</p>
+            <p className="text-sm font-medium">测试目标</p>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              目标决定本次生成范围:只写一个模块时,素材里其它模块会被排除,不会因为上传了整份文档就全量铺开。
+            </p>
             <Textarea
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
               disabled={phase === "running"}
-              placeholder="例:为token工厂登录场景设计测试用例"
-              className="min-h-20"
+              placeholder="例:编写管理后台的账号管理与审计日志测试用例"
+              className="mt-2 min-h-20"
             />
           </section>
 
@@ -605,27 +581,6 @@ export default function TestDesignPage() {
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                接口文档 (OpenAPI)
-              </label>
-              <Textarea
-                value={openapiText}
-                onChange={(e) => setOpenapiText(e.target.value)}
-                disabled={phase === "running"}
-                placeholder="粘贴 OpenAPI / Swagger 文档(JSON 或 YAML)…"
-                className="min-h-16"
-              />
-              <SourceFileUpload
-                projectId={projectId}
-                disabled={phase === "running"}
-                onParsed={(text) =>
-                  setOpenapiText((prev) =>
-                    prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text
-                  )
-                }
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
                 已有用例
               </label>
               <Textarea
@@ -645,62 +600,42 @@ export default function TestDesignPage() {
                 }
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-muted-foreground">
-                前端网页
-              </label>
-              <WebPageSourceInput
-                projectId={projectId}
-                disabled={phase === "running"}
-                onParsed={(page) =>
-                  setWebPages((prev) =>
-                    prev.some((p) => p.url === page.url) ? prev : [...prev, page]
-                  )
-                }
-              />
-              {webPages.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {webPages.map((page) => (
-                    <span
-                      key={page.url}
-                      className="inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2 py-0.5 text-xs"
-                      title={page.url}
-                    >
-                      <Globe className="h-3 w-3 text-muted-foreground" />
-                      <span className="max-w-40 truncate">{page.title || page.url}</span>
-                      <button
-                        type="button"
-                        aria-label="移除该网页"
-                        disabled={phase === "running"}
-                        onClick={() =>
-                          setWebPages((prev) => prev.filter((p) => p.url !== page.url))
-                        }
-                        className="text-muted-foreground hover:text-foreground disabled:opacity-50"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  ))}
+            <div className="rounded-md border px-3 py-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    知识库检索 (RAG)
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground/70">
+                    默认开启;开启前会确认平台知识库真的能检索,不通就提示并保持关闭
+                  </p>
                 </div>
-              )}
-              <p className="mt-1 text-xs text-muted-foreground/70">
-                抓取页面正文与表单/按钮/链接清单,按页面真实交互元素设计用例;仅支持公开可访问页面
-              </p>
-            </div>
-            <div className="flex items-center justify-between rounded-md border px-3 py-2">
-              <div>
-                <p className="text-xs font-medium text-muted-foreground">
-                  知识库检索 (RAG)
-                </p>
-                <p className="mt-0.5 text-xs text-muted-foreground/70">
-                  从已配置的知识库检索领域资料,作为生成参考
-                </p>
+                <div className="flex shrink-0 items-center gap-2">
+                  {kbChecking && (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                  )}
+                  <Switch
+                    checked={kbEnabled}
+                    onCheckedChange={(next) => void handleKbToggle(next)}
+                    disabled={phase === "running" || kbChecking}
+                    aria-label="知识库检索"
+                  />
+                </div>
               </div>
-              <Switch
-                checked={kbEnabled}
-                onCheckedChange={setKbEnabled}
-                disabled={phase === "running"}
-              />
+              {kbStatus && (
+                <p
+                  className={cn(
+                    "mt-1.5 text-xs",
+                    kbStatus.available
+                      ? "text-emerald-600"
+                      : "text-amber-600 dark:text-amber-500"
+                  )}
+                >
+                  {kbStatus.available
+                    ? `已连接知识库:${kbStatus.kb_name}${kbStatus.detail ? `(${kbStatus.detail})` : ""}`
+                    : `未连接,已关闭:${kbStatus.reason || "知识库不可用"}`}
+                </p>
+              )}
             </div>
             {chatNotes && (
               <div className="rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
@@ -940,6 +875,38 @@ export default function TestDesignPage() {
               </Popover>
             </div>
           </div>
+
+          {scope && (
+            <div className="border-b bg-muted/30 px-3 py-2 text-xs 2xl:px-4">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-medium text-muted-foreground">本次范围</span>
+                <span
+                  className={cn(
+                    scope.matched
+                      ? "text-emerald-600 dark:text-emerald-400"
+                      : "text-amber-600 dark:text-amber-500"
+                  )}
+                >
+                  {scope.note}
+                </span>
+              </div>
+              {scope.keywords.length > 0 && (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                  <span>命中关键词</span>
+                  {scope.keywords.map((word) => (
+                    <span key={word} className="rounded border px-1.5 py-0.5">
+                      {word}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {scope.excluded_titles.length > 0 && (
+                <div className="mt-1 line-clamp-2 text-muted-foreground">
+                  已排除素材章节:{scope.excluded_titles.join("、")}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="min-h-0 flex-1 overflow-y-auto p-4">
             {phase === "idle" && (

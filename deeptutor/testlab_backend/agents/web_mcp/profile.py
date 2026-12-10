@@ -296,7 +296,8 @@ page.get_by_text("欢迎回来", exact=True)
   1. URL 断言一律 `re.compile(r"/login")` 正则——conftest 的 context 配了 `base_url`,字符串 glob（如 `"**/login**"`)会被 resolve 拼到 base 后按整串匹配而报废；正则不参与 base resolve
   2. 文案/toast 断言必须用探索快照或实测到的真实文案（站点提示常是后端 message 原文直出，可能是英文），禁止臆造文案；短命 toast(~2s 消失）用 `to_be_visible(timeout=8000)` 轮询捕获，只断言稳定前缀
 
-- 执行：`run_webtest_suite(web_test_id=...)`；禁止自己写 shell 命令跑 pytest
+- 执行：`run_webtest_suite(web_test_id=...)` 返回 `run_id` 后，用 `get_test_execution_status(execution_id=run_id, wait_seconds=20)` 查询；禁止自己写 shell 命令跑 pytest
+- 提交成功不等于测试通过。运行中可以继续无依赖的修复；结束本轮时必须逐字依据 `completed_steps`、`current_step`、`blocking_issue` 告诉用户已完成什么、停在哪一步、遇到什么问题，不能只中断或输出“继续未完成工作”。终态按真实计数、error_message、报告路径继续修复或验收
 - base_url 默认取 WebTest 记录；需要换环境时传 `base_url=...` 覆盖
 
 ### 成果物保存（按任务路由）

@@ -13,6 +13,7 @@ expert_review_*/progress/cancelled/complete/error)。
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -21,9 +22,14 @@ from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
 from deeptutor.testlab_backend.config.database import async_session_factory
+from deeptutor.testlab_backend.utils.case_excel import case_type_label
+from deeptutor.testlab_backend.services.objective_scope import build_scope
+from deeptutor.testlab_backend.services.quality_eval.deterministic import (
+    evaluate_pipeline_case,
+)
 from deeptutor.testlab_backend.models.testcase_gen import (
     TCAnalysisBatch,
     TCLibraryCase,
@@ -35,16 +41,153 @@ from deeptutor.testlab_backend.models.testcase_gen import (
 
 logger = logging.getLogger(__name__)
 
-CASE_TYPES = ["functional", "boundary", "exception", "scenario", "ui", "api", "performance", "security"]
+CASE_TYPES = [
+    "functional", "ui", "boundary", "exception", "realtime", "permission",
+    "security", "api", "performance", "scenario",
+]
 TEST_CATEGORIES = ["functional", "ui", "api", "performance", "security"]
 PRIORITIES = ["P0", "P1", "P2", "P3"]
+
+_CASE_NO_RE = re.compile(r"^TC-([A-Z]{2,4})-(\d{3,})$")
+_MODULE_ABBR_RE = re.compile(r"^[A-Z]{2,4}$")
 DESIGN_METHODS = ["等价类", "边界值", "场景法", "判定表", "错误推测", "状态迁移"]
 
 TERMINAL_EVENTS = {"complete", "error", "cancelled"}
-MAX_SOURCE_CHARS = 24000
-PER_SOURCE_CHARS = 8000
+# 送进模型的预算:单来源/总量。解析层已不再轻易截断(上限 20 万字),
+# 这里的预算才是"模型实际看到多少"的唯一真相,超出时按相关度选段并如实回报。
+MAX_SOURCE_CHARS = 32000
+PER_SOURCE_CHARS = 16000
+SOURCE_CHUNK_CHARS = 1200
+SCENARIO_CORPUS_CHARS = 24000
 LLM_MAX_ATTEMPTS = 3
 LLM_CONCURRENCY = 4
+
+# 需求文档里"决定测试点"的措辞:命中越多,越值得占用上下文预算
+_REQUIREMENT_HINTS = (
+    "必须", "不得", "禁止", "应当", "需要", "支持", "验收", "异常", "失败", "超时",
+    "边界", "上限", "下限", "权限", "角色", "状态", "字段", "校验", "格式", "默认",
+    "并发", "重试", "幂等", "回调", "限额", "过期", "兼容", "流程", "规则",
+)
+
+
+def _split_source_chunks(text: str, size: int = SOURCE_CHUNK_CHARS) -> list[str]:
+    """按空行段落切块,单块控制在 size 左右;超长段落硬切,保证不丢内容。"""
+    paragraphs = [part for part in re.split(r"\n\s*\n", text) if part.strip()]
+    chunks: list[str] = []
+    buffer = ""
+    for paragraph in paragraphs:
+        while len(paragraph) > size:
+            if buffer:
+                chunks.append(buffer)
+                buffer = ""
+            chunks.append(paragraph[:size])
+            paragraph = paragraph[size:]
+        if not paragraph:
+            continue
+        candidate = f"{buffer}\n\n{paragraph}" if buffer else paragraph
+        if len(candidate) <= size:
+            buffer = candidate
+        else:
+            if buffer:
+                chunks.append(buffer)
+            buffer = paragraph
+    if buffer:
+        chunks.append(buffer)
+    return chunks or [text]
+
+
+def _objective_tokens(objective: str) -> list[str]:
+    tokens = [t for t in re.split(r"[^\w]+", objective or "") if len(t) >= 2]
+    for run in re.findall(r"[\u4e00-\u9fff]{2,}", objective or ""):
+        tokens.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return list(dict.fromkeys(tokens))
+
+
+def _chunk_score(chunk: str, tokens: list[str]) -> int:
+    score = sum(chunk.count(token) * len(token) for token in tokens)
+    score += sum(chunk.count(hint) * 2 for hint in _REQUIREMENT_HINTS)
+    if chunk.lstrip().startswith("#"):
+        score += 3  # 小标题段通常定义了一个功能域
+    return score
+
+
+def _select_relevant_chunks(text: str, budget: int, objective: str) -> tuple[str, int, int]:
+    """超预算时按与测试目标的相关度选段(保持原文顺序),返回 (文本, 选用块数, 总块数)。
+
+    选出的内容仍是原文片段,所以下游 source_quotes 的原文校验不会被绕过。
+    """
+    chunks = _split_source_chunks(text)
+    if len(chunks) <= 1 or len(text) <= budget:
+        return text[:budget], len(chunks), len(chunks)
+    tokens = _objective_tokens(objective)
+    ranked = sorted(
+        range(len(chunks)),
+        key=lambda index: (-_chunk_score(chunks[index], tokens), index),
+    )
+    chosen: list[int] = []
+    used = 0
+    for index in ranked:
+        length = len(chunks[index]) + 2
+        if used + length > budget:
+            continue
+        chosen.append(index)
+        used += length
+    if not chosen:  # 预算小于单块时至少给第一块
+        return chunks[0][:budget], 1, len(chunks)
+    chosen.sort()
+    return "\n\n".join(chunks[index] for index in chosen), len(chosen), len(chunks)
+
+
+def _assemble_corpus(sources: list[dict], objective: str = "") -> tuple[str, list[str]]:
+    """拼接来源文本;返回 (corpus, source_notes)。
+
+    单来源超预算时不再"砍掉尾部",而是按与测试目标的相关度选段,
+    并在 notes 里说明原文多少字、选送了多少段,让用户看得见覆盖范围。
+    """
+    chunks: list[str] = []
+    notes: list[str] = []
+    total = 0
+    for src in sources or []:
+        kind = str(src.get("kind") or "")
+        payload = src.get("payload")
+        label = {"chat_notes": "对话补充说明"}.get(kind, kind or "source")
+        text = ""
+        if isinstance(payload, str):
+            text = payload
+        elif isinstance(payload, dict):
+            if isinstance(payload.get("text"), str):
+                text = payload["text"]
+            label = str(payload.get("name") or payload.get("source") or label)
+        if kind == "web_page":
+            label = f"网页:{label}" if not label.startswith("网页") else label
+        if text:
+            remaining = MAX_SOURCE_CHARS - total
+            if remaining <= 0:
+                notes.append(f"已跳过来源:{label}(超出素材总预算 {MAX_SOURCE_CHARS} 字)")
+                continue
+            budget = min(PER_SOURCE_CHARS, remaining)
+            original_chars = len(text)
+            selected, kept, total_chunks = _select_relevant_chunks(text, budget, objective)
+            total += len(selected)
+            chunks.append(f"【来源:{label}】\n{selected}")
+            if selected != text and kept < total_chunks:
+                notes.append(
+                    f"已读取来源:{label}(原文 {original_chars} 字,"
+                    f"按与测试目标的相关度选送 {kept}/{total_chunks} 段共 {len(selected)} 字)"
+                )
+            elif len(selected) < original_chars:
+                notes.append(
+                    f"已读取来源:{label}(原文 {original_chars} 字,受预算限制送入 {len(selected)} 字)"
+                )
+            else:
+                notes.append(f"已读取来源:{label}(全文 {original_chars} 字)")
+        elif kind == "knowledge_base":
+            notes.append("已启用知识库检索(RAG)")
+        elif kind == "attachment":
+            name = (payload or {}).get("name", "附件") if isinstance(payload, dict) else "附件"
+            notes.append(f"已收到附件:{name}")
+    return "\n\n".join(chunks), notes
+
 
 
 # ---------- LLM 输出 schema(凡能确定性校验的结构,不留给提示词祈祷) ----------
@@ -92,9 +235,15 @@ class _CaseStepOut(BaseModel):
 class _CaseOut(BaseModel):
     title: str = Field(min_length=1, description="测试目的")
     module: str | None = None
+    module_abbr: str | None = Field(
+        default=None, description="模块缩写,2-4 位大写字母,用于拼用例编号",
+    )
     sub_module: str | None = None
     feature_point: str | None = None
-    case_type: Literal["functional", "boundary", "exception", "scenario", "ui", "api", "performance", "security"] = "functional"
+    case_type: Literal[
+        "functional", "ui", "boundary", "exception", "realtime", "permission",
+        "security", "api", "performance", "scenario",
+    ] = "functional"
     test_category: Literal["functional", "ui", "api", "performance", "security"] = "functional"
     priority: Literal["P0", "P1", "P2", "P3"] = "P2"
     preconditions: str | None = None
@@ -293,39 +442,6 @@ class TaskManager:
 task_manager = TaskManager()
 
 
-def _assemble_corpus(sources: list[dict]) -> tuple[str, list[str]]:
-    """拼接来源文本;返回 (corpus, source_notes)"""
-    chunks: list[str] = []
-    notes: list[str] = []
-    total = 0
-    for src in sources or []:
-        kind = str(src.get("kind") or "")
-        payload = src.get("payload")
-        label = {"chat_notes": "对话补充说明"}.get(kind, kind or "source")
-        text = ""
-        if isinstance(payload, str):
-            text = payload[:PER_SOURCE_CHARS]
-        elif isinstance(payload, dict):
-            if isinstance(payload.get("text"), str):
-                text = payload["text"][:PER_SOURCE_CHARS]
-            label = str(payload.get("name") or payload.get("source") or label)
-        if kind == "web_page":
-            label = f"网页:{label}" if not label.startswith("网页") else label
-        if text:
-            remaining = MAX_SOURCE_CHARS - total
-            if remaining <= 0:
-                break
-            chunk = text[:remaining]
-            total += len(chunk)
-            chunks.append(f"【来源:{label}】\n{chunk}")
-            notes.append(f"已读取来源:{label}")
-        elif kind == "knowledge_base":
-            notes.append("已启用知识库检索(RAG)")
-        elif kind == "attachment":
-            name = (payload or {}).get("name", "附件") if isinstance(payload, dict) else "附件"
-            notes.append(f"已收到附件:{name}")
-    return "\n\n".join(chunks), notes
-
 
 async def _retrieve_kb_context(query: str, workspace: str | None = None) -> str:
     """经平台内置知识库检索;未登记/未绑定/无结果时返回空串(降级不阻塞任务)。
@@ -377,14 +493,89 @@ def _priority_hint(bias: str) -> str:
     return "按风险自动分配优先级(P0 最高,P3 最低)。"
 
 
+# 前端勾选的类型键 → (大类, 子类型),用于把提示词里的英文键翻成表格里的组合值
+_TYPE_TO_PAIR = {
+    "functional": ("functional", "functional"),
+    "ui": ("functional", "ui"),
+    "boundary": ("functional", "boundary"),
+    "exception": ("functional", "exception"),
+    "realtime": ("functional", "realtime"),
+    "permission": ("functional", "permission"),
+    "security": ("functional", "security"),
+    "api": ("api", "functional"),
+    "performance": ("performance", "functional"),
+    "scenario": ("functional", "functional"),
+}
+
+
+def _type_display(value: str) -> str:
+    category, subtype = _TYPE_TO_PAIR.get(value, ("functional", "functional"))
+    return case_type_label(category, subtype)
+
+
 def _types_hint(case_types: list[str], per_type_counts: dict | None) -> str:
     if per_type_counts:
-        parts = [f"{k}={v}个" for k, v in per_type_counts.items() if isinstance(v, int) and v > 0]
+        parts = [
+            f"{_type_display(k)}={v}个" for k, v in per_type_counts.items()
+            if isinstance(v, int) and v > 0
+        ]
         if parts:
             return "各类型目标数量:" + ",".join(parts)
     if case_types:
-        return "用例类型需覆盖:" + ",".join(case_types)
+        return "用例类型需覆盖:" + ",".join(_type_display(t) for t in case_types)
     return "用例类型不限(功能为主,兼顾边界与异常)。"
+
+
+def _fallback_module_abbr(module: str) -> str:
+    """模块名兜底缩写:有英文取英文字母;纯中文时用 MOD+稳定哈希位,保证同模块恒定。"""
+    letters = re.sub(r"[^A-Za-z]", "", module or "").upper()
+    if len(letters) >= 2:
+        return letters[:4]
+    digest = hashlib.md5((module or "").encode("utf-8")).hexdigest()
+    return f"MOD{digest[0].upper()}"
+
+
+async def _load_case_no_state(session, project_id) -> tuple[dict[str, str], dict[str, int]]:
+    """回收项目既有用例编号,得到 (模块→缩写, 模块→已用最大序号)。
+
+    保证同一模块的缩写稳定、序号接续,不因重新生成而撞号或换缩写。
+    """
+    rows = (await session.execute(
+        select(TCLibraryCase.module, TCLibraryCase.case_no).where(
+            TCLibraryCase.project_id == project_id,
+            TCLibraryCase.module.isnot(None),
+            TCLibraryCase.case_no.isnot(None),
+        )
+    )).all()
+    abbrs: dict[str, str] = {}
+    seqs: dict[str, int] = {}
+    for module, case_no in rows:
+        match = _CASE_NO_RE.match((case_no or "").strip())
+        if not match:
+            continue
+        name = (module or "").strip()
+        if not name:
+            continue
+        abbrs.setdefault(name, match.group(1))
+        seqs[name] = max(seqs.get(name, 0), int(match.group(2)))
+    return abbrs, seqs
+
+
+def _next_case_no(
+    module: str,
+    requested_abbr: str | None,
+    abbrs: dict[str, str],
+    seqs: dict[str, int],
+) -> str:
+    """生成 TC-模块缩写-三位序号,同模块缩写沿用、序号递增。"""
+    name = (module or "").strip() or "通用"
+    abbr = abbrs.get(name)
+    if not abbr:
+        candidate = (requested_abbr or "").strip().upper()
+        abbr = candidate if _MODULE_ABBR_RE.match(candidate) else _fallback_module_abbr(name)
+        abbrs[name] = abbr
+    seqs[name] = seqs.get(name, 0) + 1
+    return f"TC-{abbr}-{seqs[name]:03d}"
 
 
 async def _load_style_exemplars(session, project_id) -> tuple[str, int]:
@@ -426,8 +617,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _PHASE_SKILLS: dict[str, tuple[str, ...]] = {
     "analyze": ("requirement-analysis", "test-strategy"),
     "extract_points": ("requirement-analysis",),
-    "generate": ("test-case-design", "test-data-generator"),
-    "expert_review": ("quality-review",),
+    "generate": ("test-case-design", "case-template", "test-data-generator"),
+    "expert_review": ("case-template", "quality-review"),
 }
 
 
@@ -467,7 +658,7 @@ async def _run_analyze_pipeline(task_id: UUID, task: TCTask, payload: dict) -> N
     priority = str(payload.get("priority") or "")
 
     await task_manager.emit(task_id, "stage_start", {"stage": "调研"})
-    corpus, notes = _assemble_corpus(sources)
+    corpus, notes = _assemble_corpus(sources, objective)
     for note in notes:
         await task_manager.emit(task_id, "progress", {"content": note})
     kb_sources = [s for s in sources if str(s.get("kind") or "") == "knowledge_base"]
@@ -503,6 +694,24 @@ async def _run_analyze_pipeline(task_id: UUID, task: TCTask, payload: dict) -> N
     )
     await task_manager.emit(task_id, "stage_end", {"stage": "调研"})
 
+    # 目标范围界定:测试目标是主驱动,素材只是参考。
+    # 用户常上传整份需求文档、但目标只指向其中一个模块,这里把范围收敛成一次可见决策。
+    await task_manager.emit(task_id, "stage_start", {"stage": "目标范围界定"})
+    scope = build_scope(objective, corpus)
+    scoped_corpus = scope.text or corpus
+    await task_manager.emit(task_id, "progress", {"content": scope.note})
+    await task_manager.emit(task_id, "scope", {
+        "objective": objective,
+        "keywords": scope.keywords,
+        "matched": scope.matched,
+        "match_level": scope.match_level,
+        "in_scope_sections": scope.in_scope_sections,
+        "total_sections": scope.total_sections,
+        "excluded_titles": scope.excluded_titles,
+        "note": scope.note,
+    })
+    await task_manager.emit(task_id, "stage_end", {"stage": "目标范围界定"})
+
     skill_block, loaded_skills = _load_skills(*_PHASE_SKILLS["analyze"])
     if loaded_skills:
         await task_manager.emit(task_id, "progress", {
@@ -514,8 +723,10 @@ async def _run_analyze_pipeline(task_id: UUID, task: TCTask, payload: dict) -> N
 
 测试目标(最高优先级,一切场景必须服务于它):{objective or '(未填写,依据素材推断)'}
 
-素材(仅用于补充与测试目标相关的细节;与测试目标无关的内容必须忽略):
-{corpus or '(无额外素材)'}
+{scope.prompt_block()}
+
+素材(已按测试目标收敛;仅用于补充与测试目标相关的细节):
+{scoped_corpus or '(无额外素材)'}
 {web_hint}
 {skill_block}
 
@@ -523,7 +734,8 @@ async def _run_analyze_pipeline(task_id: UUID, task: TCTask, payload: dict) -> N
 1. 场景数量由测试目标的实际复杂度决定(2-8 个),覆盖主流程(main)与异常流(exception);场景必须直接服务于上述测试目标,不得围绕素材中提到的其他功能/场景建模;宁可少而准,禁止为凑数量拆出同质或空泛场景。
 2. 场景建模必须覆盖功能点矩阵中的关键功能域,并兼顾方法论规范中的风险区域(安全/数据完整性/异常处理)。
 3. 每个场景评估其 point_budget(建议提取的测试点数量):简单场景 1-2 个,常规 3-4 个,复杂或高风险场景 5-6 个;不同场景的点数应当不同,禁止所有场景给相同预算。
-4. 仅输出 JSON:{{"scenarios":[{{"name":"场景名","module":"所属模块","flow_kind":"main或exception","actors":["参与角色"],"point_budget":3}}]}}
+4. 场景的 module 字段必须落在测试目标界定的范围内,不得填写被排除章节中的模块。
+5. 仅输出 JSON:{{"scenarios":[{{"name":"场景名","module":"所属模块","flow_kind":"main或exception","actors":["参与角色"],"point_budget":3}}]}}
 """
     scenario_data = await _llm_json(scenario_prompt, schema=_ScenarioList)
     scenarios = []
@@ -562,16 +774,17 @@ async def _run_analyze_pipeline(task_id: UUID, task: TCTask, payload: dict) -> N
         point_prompt = f"""你是一名资深测试设计师。针对场景「{sc['name']}」提取 {wanted} 个可评审的测试点。
 
 测试目标:{objective or '(未填写)'}
+{scope.prompt_block()}
 场景模块:{sc.get('module') or '通用'}
 场景类型:{'异常流' if sc['flow_kind'] == 'exception' else '主流程'}
 
-素材原文(可引用;与测试目标无关的内容必须忽略):
-{corpus[:12000] or '(无)'}
+素材原文(已按测试目标收敛,可引用;范围外内容一律忽略):
+{scoped_corpus[:SCENARIO_CORPUS_CHARS] or '(无)'}
 {web_hint}
 {points_skill_block}
 
 要求:
-1. 每个测试点必须服务于上述测试目标与当前场景,不得设计素材中其他功能/场景的测试点。
+1. 每个测试点必须服务于上述测试目标与当前场景,不得设计素材中其他功能/场景的测试点,尤其不得覆盖"已排除章节"里的功能。
 2. 测试点必须覆盖方法论规范中的测试维度(功能/数据/规则/状态/交互/权限/异常/性能),关键字段必须考虑边界与无效等价类。
 3. 每个测试点给出: title(简明标题), intent(测试意图,1-2 句), module, test_category(取值 functional/ui/api/performance/security), priority_suggested(P0~P3), design_methods(从 {json.dumps(DESIGN_METHODS, ensure_ascii=False)} 中选), source_quotes(原文引用数组,元素 {{"source":"来源名","quote":"原文摘录"}},无原文可引时给空数组并基于经验推断)。
 4. {_types_hint(case_types, payload.get('per_type_counts'))}
@@ -713,6 +926,7 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
     await task_manager.emit(task_id, "stage_start", {"stage": "生成用例"})
     cases_per_point = max(1, min(int(payload.get("cases_per_point") or 1), 3))
     generated = 0
+    deterministic_issue_count = 0
 
     async with async_session_factory() as session:
         query = select(TCTestPoint).where(TCTestPoint.review_state.in_(["approved", "edited"]))
@@ -756,21 +970,21 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
 
 要求:
 1. 严格按 skill 规范选择设计技术(输入有范围→等价类+边界值;多条件组合→决策表;状态机→状态转换;多步流程→场景法;多参数→pairwise),design_methods 字段记录实际使用的方法。
-2. 每条用例的 preconditions、steps 与 expected 必须具体可执行、可客观判定;预期至少含一条可机器判定的断言(状态码/字段值/页面元素/数据库记录)。
-3. 测试数据必须具体(采用 skill 通用字段库的有效/边界/无效值),禁止"有效数据""合法输入"等占位描述。
-4. 用例字段(对齐团队 Excel 模板 13 列,缺失信息可留空,严禁臆造):
-   - title = 测试目的:一句话"验证……"(动词开头,含验证对象与场景)
-   - module = 所属模块(一级,如"管理后台");sub_module = 二级菜单(如"用户管理");feature_point = 功能点(如"用户管理模块功能")
-   - case_type = 用例子类型(取值 {json.dumps(CASE_TYPES)}),test_category = 用例大类(取值 {json.dumps(TEST_CATEGORIES)});组合展示为"大类/子类型"(如 功能/边界)
-   - priority = 优先级(P0~P3)
-   - preconditions = 前置条件:执行前必须满足的具体条件
-   - steps = 测试步骤(数组,元素 {{"action":"操作","expected":"该步预期"}}),2-6 步,可执行、可验证
-   - expected_result = 整体预期结果(多验证点用换行编号)
-   - test_data = 测试数据:每行"字段名:具体值",可含边界/无效值说明
-   - related_interface = 关联接口/依赖(如"用户管理接口、RBAC"),无则留空
-   - remarks = 备注(特殊注意事项、遗留风险),无则留空
-   - design_methods = 实际使用的设计方法数组
-5. 仅输出 JSON:{{"cases":[...]}}
+2. 每条用例必须能直接落到团队 Excel 用例表的一行,14 列逐列遵循《团队用例 Excel 模板规范》的写法,不要自创字段或改写列含义:
+   - module_abbr = 模块缩写,2-4 位大写字母(中文取拼音首字母:管理后台→GLHT、账户管理→ZHGL;英文取词首字母:API Key→AK);同一模块在本次输出里必须用同一个缩写;编号由系统按 TC-模块缩写-三位序号 拼装,不要自己写编号
+   - module = 所属模块(一级,如"管理后台");sub_module = 二级菜单(如"用户管理",无二级结构留空);feature_point = 功能点(本行实际被测功能名,如"用户管理模块功能",禁止多行共用同一个值)
+   - case_type = 子类型(取值 {json.dumps(CASE_TYPES)}),test_category = 大类(取值 {json.dumps(TEST_CATEGORIES)});表格里显示为"大类/子类型",且只能是:功能/正常、功能/界面、功能/边界、功能/异常、功能/实时性、功能/权限、功能/安全(接口类用 接口/正常 等)
+   - priority = 需求素材里明确写了优先级/等级(P0、P1、高、核心等)就照它定档;素材没写才按风险判定(主流程/资金/权限/数据正确性→P0 或 P1,一般功能→P2,UI 文案与低频操作→P3);只写 P0/P1/P2/P3
+   - title = 测试目的:一句话"验证……",结尾不加句号,如"验证添加平台管理员"
+   - preconditions = 前置条件:单句(如"超级管理员登录")或换行编号"1.企业管理员账户登录\\n2.账户已充值余额";只写执行前已存在的状态,不写操作
+   - steps = 测试步骤数组(2-6 项,元素 {{"action":"操作","expected":"该步预期"}});action 动词开头且一个动作一步(点击/输入/选择/查看/保存/切换/核对),导出时按"1.动作"换行、序号后不留空格
+   - expected_result = 预期结果:单句结论(如"显示平台管理员创建成功,并且可以登录成功"),或多验证点换行编号"1.……\\n2.……";多条步骤共用同一判定时把序号用"、"合并成一行(如"2、3、5、6提示:长度:2~32字符"),连续区间用"~"(如"4~6测试通过");每一项都必须可客观判定(具体文案/字段值/页面元素/状态码/余额数值/记录状态),禁止"显示正确""正常运行""功能可用"
+   - test_data = 测试数据:表单类逐行"1.字段名:值"(如"1.登录用户名:test-1\\n2.密码:test123456\\n3.状态:启用");边界类逐行"1.null\\n2.a\\n3.aaaaaaaaaaaaaaaaaaaaa(21位)";项号必须与步骤/预期项号一一对应;无特殊数据写"无"
+   - related_interface = 关联接口/依赖,多个用"、"连接(如"用户管理接口、RBAC"),没有写"无"或留空
+   - remarks = 备注:只写待确认的产品问题/风险,可口语化可带问号(如"admin 允许改密码吗?");不写设计方法、需求编号、套话;没有就留空
+   - 执行结果列一律不产出(生成时为空,执行后人工回填)
+3. 不得臆造素材里没有的功能;测试点明确要求但素材未覆盖的细节,按行业通用做法补全并保持可执行。
+4. 仅输出 JSON:{{"cases":[...]}}
 """
             data = await _llm_json(case_prompt, schema=_CaseList)
             return data.cases[:cases_per_point]
@@ -778,13 +992,8 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
         # 有界并发调用 LLM,落库与事件仍按测试点顺序进行,保证事件顺序稳定
         gen_results = await _gather_bounded([_gen_point_cases(p) for p in rows])
 
-        existing_count = (
-            await session.execute(
-                select(func.count()).select_from(TCLibraryCase).where(
-                    TCLibraryCase.project_id == task.project_id
-                )
-            )
-        ).scalar_one()
+        # 编号按「TC-模块缩写-三位序号」生成,同模块沿用既有缩写并接续序号
+        module_abbrs, module_seqs = await _load_case_no_state(session, task.project_id)
 
         for point, raw_cases in zip(rows, gen_results):
             if not raw_cases:
@@ -799,13 +1008,14 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
                     {"step": si + 1, "action": st.action, "expected": st.expected}
                     for si, st in enumerate(raw.steps[:8])
                 ]
+                module_name = (raw.module or point.module or "").strip()
                 case_row = TCLibraryCase(
                     project_id=task.project_id,
                     user_id=task.user_id,
                     batch_id=resolved_batch_id,
-                    case_no=f"TC-{existing_count + generated + 1:03d}",
+                    case_no=_next_case_no(module_name, raw.module_abbr, module_abbrs, module_seqs),
                     title=raw.title[:500],
-                    module=(raw.module or point.module or "").strip() or None,
+                    module=module_name or None,
                     sub_module=(raw.sub_module or "").strip() or None,
                     feature_point=(raw.feature_point or "").strip() or None,
                     case_type=raw.case_type,
@@ -826,6 +1036,9 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
                 )
                 session.add(case_row)
                 generated += 1
+                # 确定性内容快检(附加键,不改动既有事件字段;schema 管不住的内容质量问题透出给前端)
+                det_issues = evaluate_pipeline_case(case_row.expected_result, case_row.test_data)
+                deterministic_issue_count += len(det_issues)
                 await task_manager.emit(task_id, "case", {
                     "index": generated - 1,
                     "total": total,
@@ -845,6 +1058,7 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
                         "test_data": case_row.test_data,
                         "related_interface": case_row.related_interface,
                         "remarks": case_row.remarks,
+                        "deterministic_issues": det_issues,
                         "status": "draft",
                     },
                 })
@@ -861,6 +1075,7 @@ async def _run_generate_inner(task_id: UUID, task: TCTask, payload: dict, batch_
         "analysis_batch_id": str(resolved_batch_id),
         "generated": generated,
         "requested": len(rows) * cases_per_point,
+        "deterministic_issue_count": deterministic_issue_count,
     })
     await task_manager.emit(task_id, "stage_end", {"stage": "生成用例"})
     return {"batch_id": str(resolved_batch_id), "case_count": generated}

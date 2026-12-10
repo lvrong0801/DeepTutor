@@ -29,6 +29,16 @@ USERNAME_FIELDS = frozenset({
 })
 PASSWORD_FIELDS = frozenset({"password", "passwd", "pwd", "密码"})
 TOKEN_FACTORY_HELPERS = frozenset({"TOKEN_FACTORY_LOGIN", "cached_login_state"})
+# Only an explicit import in the target scene's saved suite can establish this
+# cross-scene dependency. This is not permission to borrow a sibling login by
+# name, role, project membership, or a same-origin credential alone.
+DECLARED_AUTH_HELPERS = {
+    "utils.super_admin_session": {"dataset": "50020-超级管理员", "flow": "token_factory"},
+    # WSF-1046~1052 企业用户套件的受保护登录边界:脚本显式 import
+    # utils.enterprise_user_session(企业账户) 时才成立该跨场景依赖,
+    # 从而在探索期把 TESTLAB_DATA_USERNAME/PASSWORD 别名绑定到 BrowserSkill fill。
+    "utils.enterprise_user_session": {"dataset": "企业账户", "flow": "token_factory"},
+}
 
 
 @dataclass(frozen=True)
@@ -296,6 +306,51 @@ def dataset_references(source: str) -> list[str]:
     return references
 
 
+async def _declared_helper_auth(
+    project: Project, datasets: list[Dataset], scene: BrowserAuthScene,
+) -> tuple[BrowserAuthSelection, str, str] | None:
+    """Resolve only the shared helper already imported by this scene's suite."""
+    if not scene.sub_function_id:
+        return None
+    async with async_session_factory() as db:
+        scenario = (await db.execute(select(WebTest).where(
+            WebTest.project_id == project.id,
+            WebTest.sub_function_id == UUID(scene.sub_function_id),
+            WebTest.script_language.in_(["python", "pytest"]),
+        ).order_by(WebTest.updated_at.desc().nullslast(), WebTest.created_at.desc()).limit(1))).scalars().first()
+    if scenario is None or (scene.base_url and not _same_origin(scene.base_url, scenario.base_url)):
+        return None
+    try:
+        source = (await asyncio.to_thread(
+            MinIOClient.download_file, scenario.script_path,
+        )).decode("utf-8")
+    except Exception as error:
+        # Attachment cleanup may remove a web attachment while its registered
+        # suite remains usable. Read only that exact database-owned suite path;
+        # never search arbitrary workspaces or user files for another login.
+        from deeptutor.testlab_backend.services.webtest_workspace import webtest_root
+        root = webtest_root().resolve()
+        candidate = (root / str(scenario.script_path)).resolve()
+        if candidate.suffix != ".py" or not candidate.is_file() or candidate.is_symlink() or not candidate.is_relative_to(root):
+            raise ValueError("场景正式脚本在附件与工作区均不可读，无法确认共享登录依赖") from error
+        try:
+            source = await asyncio.to_thread(candidate.read_text, "utf-8")
+        except OSError as workspace_error:
+            raise ValueError("场景正式脚本在附件与工作区均不可读，无法确认共享登录依赖") from workspace_error
+    helpers = sorted(set(re.findall(
+        r"from\s+(utils\.[A-Za-z_][A-Za-z0-9_.]*)\s+import\s+", source,
+    )) & DECLARED_AUTH_HELPERS.keys())
+    if not helpers:
+        return None
+    if len(helpers) != 1:
+        raise ValueError("场景声明了多个共享登录依赖，拒绝猜测账号")
+    binding = DECLARED_AUTH_HELPERS[helpers[0]]
+    matches = [item for item in datasets if item.name == binding["dataset"] and item.module == "web"]
+    if len(matches) != 1:
+        raise ValueError(f"场景显式共享登录依赖的数据集不存在或不唯一：{binding['dataset']}")
+    return credential_row(matches[0], scene.row_index or 0), str(scenario.id), binding["flow"]
+
+
 async def _login_scenarios(project: Project, scope) -> list[WebTest]:
     async with async_session_factory() as db:
         statement = select(WebTest).where(
@@ -310,6 +365,9 @@ async def _login_script_fallback(
 ) -> tuple[BrowserAuthSelection, str, str] | None:
     """Reproduce the genuine login helper's choice when current data is absent."""
     del function_id  # The server-resolved scene owns script selection.
+    declared = await _declared_helper_auth(project, datasets, scene)
+    if declared is not None:
+        return declared
     candidates: dict[str, list[tuple[Dataset, BrowserAuthSelection]]] = {}
     for dataset, chosen in _valid_accounts(datasets):
         candidates.setdefault(dataset.name, []).append((dataset, chosen))
@@ -436,7 +494,11 @@ async def apply_browser_auth_context(
             return result
         raise ValueError("指定登录场景时缺少 project_identifier，拒绝读取其他项目的账号数据")
     chosen = await resolve_browser_auth(result, datasets)
+    auth_base_url = ""
+    if result.get("sub_function_id"):
+        auth_base_url = (await load_browser_auth_scene(result)).base_url
     result.update({
+        "browser_auth_base_url": auth_base_url,
         "browser_auth_dataset": chosen.dataset_name,
         "browser_auth_row": str(chosen.row_index),
         "browser_auth_username": chosen.username,

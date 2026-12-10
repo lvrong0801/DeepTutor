@@ -249,7 +249,10 @@ export function AIChatContainer({
               >
                 <ThreadList
                   currentThreadId={threadId}
-                  assistantId={assistant.assistant_id}
+                  // 列表按线程 metadata.graph_id(图名) 过滤。恢复入口拿到的是
+                  // 真实 assistant 记录,其 assistant_id 是 UUID,拿它当图名过滤
+                  // 会恒返回 0 条(表现为对话列表空白),故优先用 graph_id。
+                  assistantId={assistant.graph_id || assistant.assistant_id}
                   onThreadSelect={setThreadId}
                   onClearThread={() => setThreadId(null)}
                   onMutateReady={(fn) => setMutateThreads(() => fn)}

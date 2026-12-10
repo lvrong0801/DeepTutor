@@ -2,7 +2,22 @@ import json
 
 import pytest
 
-from deeptutor.testlab_backend.agents.tools.security import _workspace, recon_tools
+from deeptutor.testlab_backend.agents.tools.security import (
+    _workspace,
+    pentest_mgmt_tools,
+    recon_tools,
+)
+
+
+def test_management_api_uses_platform_rest_url_not_legacy_app_port(monkeypatch):
+    monkeypatch.setattr(pentest_mgmt_tools.settings, "platform_rest_url", "http://127.0.0.1:8200/")
+    monkeypatch.setattr(pentest_mgmt_tools.settings, "app_port", 8002)
+    monkeypatch.setattr(pentest_mgmt_tools.settings, "api_prefix", "/api/v2")
+
+    assert pentest_mgmt_tools._get_api_url("/projects/PR-1/pentests") == (
+        "http://127.0.0.1:8200/api/v2/projects/PR-1/pentests"
+    )
+    assert "8002" not in pentest_mgmt_tools._get_api_url("/projects/PR-1/pentests")
 
 
 def test_security_outputs_never_escape_workspace(tmp_path):

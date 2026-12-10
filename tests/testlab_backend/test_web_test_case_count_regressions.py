@@ -90,6 +90,36 @@ async def test_repeated_full_save_replaces_stale_count(module_name):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("module_name", [
+    "deeptutor.testlab_backend.agents.web_mcp.tools.test_artifacts_tools",
+    "deeptutor.testlab_backend.agents.tools.web.artifacts_tools",
+])
+@pytest.mark.parametrize(("test_cases", "code"), [
+    ('[{"name": "double serialized"}]', "invalid_test_cases_payload"),
+    ('{"test_cases": [{"name": "one"}]}', "invalid_test_cases_payload"),
+    ('[{"name": "truncated"}', "invalid_test_cases_payload"),
+    ([{"name": "valid"}, "not an object"], "invalid_test_case_item"),
+    ([{"name": object()}], "unserializable_test_case"),
+])
+async def test_case_full_save_rejects_malformed_payload_before_persistence(
+    module_name, test_cases, code,
+):
+    import importlib
+
+    artifacts = importlib.import_module(module_name)
+    with (
+        patch.object(artifacts, "async_session_factory") as database,
+        patch.object(artifacts.MinIOClient, "upload_bytes") as upload,
+    ):
+        result = await artifacts.save_web_test_cases.coroutine(
+            str(uuid4()), test_cases, "PR-test",
+        )
+    assert result["success"] is False and result["code"] == code
+    database.assert_not_called()
+    upload.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_scene_list_reads_verified_counts_not_cached_database_values():
     scene = _scene()
     service = WebFunctionService.__new__(WebFunctionService)
@@ -232,6 +262,42 @@ async def test_single_scene_read_reconciles_before_response():
         result = await service.get_web_sub_function(str(scene.id))
     assert result["total_test_cases"] == 30
     sync.assert_awaited_once_with(service.session, [scene])
+
+
+@pytest.mark.asyncio
+async def test_web_folder_badge_uses_actual_scenes_not_stale_parent_counts():
+    from deeptutor.testlab_backend.models.folder_type import FolderType
+    from deeptutor.testlab_backend.services.folder_service import FolderService
+    folder = SimpleNamespace(
+        id=uuid4(), project_id=uuid4(), name="登录", folder_type=FolderType.WEB_TEST,
+        description=None, parent_id=None,
+    )
+    parents = [SimpleNamespace(
+        id=uuid4(), identifier=f"WF-{index}", display_name=f"功能{index}", name=f"f{index}",
+        description=None, base_url=None, business_module=None, folder_id=folder.id,
+        total_sub_functions=count, total_test_cases=0, sort_order=index,
+    ) for index, count in enumerate((13, 1, 11, 13, 1))]
+    service = FolderService.__new__(FolderService)
+    service.repo = Mock(get_with_counts=AsyncMock(return_value={
+        "direct_cases_count": 0, "cases_count": 0, "sub_folders_count": 0,
+    }))
+    service.session = Mock(execute=AsyncMock(side_effect=[
+        Mock(scalars=Mock(return_value=Mock(all=Mock(return_value=parents)))),
+        # 当前服务先读取直属子目录，再精确读取归属这些目录的子功能数。
+        Mock(scalars=Mock(return_value=Mock(all=Mock(return_value=[])))),
+        Mock(scalar_one=Mock(return_value=4)),
+    ]))
+
+    result = await service._folder_to_info(folder, "PR-test")
+
+    assert sum(parent.total_sub_functions for parent in parents) == 39
+    assert result.total_sub_functions == 4
+    count_query = service.session.execute.await_args_list[2].args[0]
+    expected_filter = (
+        (WebSubFunction.project_id == folder.project_id)
+        & WebSubFunction.folder_id.in_([folder.id])
+    )
+    assert count_query.whereclause.compare(expected_filter)
 
 
 @pytest.mark.asyncio

@@ -84,7 +84,11 @@ def test_missing_original_container_is_not_recreated(monkeypatch):
         dependency.ensure_postgres(TARGET)
 
 
-def test_engine_restart_retries_same_original_container(monkeypatch, tmp_path: Path):
+@pytest.mark.parametrize("engine_error", [
+    "error during connect: pipe not found",
+    "failed to connect to the docker API at npipe: pipe not found",
+])
+def test_engine_restart_retries_same_original_container(monkeypatch, tmp_path: Path, engine_error):
     desktop = tmp_path / "Docker Desktop.exe"
     desktop.write_text("", encoding="ascii")
     monkeypatch.setattr(dependency, "postgres_tcp_ready", lambda _target: False)
@@ -105,7 +109,7 @@ def test_engine_restart_retries_same_original_container(monkeypatch, tmp_path: P
     probes = iter([False, False, True])
     monkeypatch.setattr(dependency, "postgres_tcp_ready", lambda _target: next(probes))
     inspections = [
-        dependency.PostgresDependencyError("error during connect: pipe not found"),
+        dependency.PostgresDependencyError(engine_error),
         dict(VALID_CONTAINER),
     ]
 

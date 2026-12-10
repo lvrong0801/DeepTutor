@@ -126,6 +126,23 @@ test('Web agent dsh tool guard', async (t) => {
     denied(result, '同一执行目标')
   })
 
+  await t.test('allows repeated execution polling without repetition notices or call-budget use', async (t) => {
+    const executions: string[] = []
+    const harness = await toolHarness(t, { maxIdentical: 1, maxCallsPerTurn: 0 })
+    for (const name of ['get_case_gen_progress', 'mcp__testlab_biz__get_test_execution_status']) {
+      registerEcho(harness.ctx, name, { status: 'running' }, executions)
+      for (let index = 0; index < 4; index++) {
+        const result = await call(harness, `poll-${name}-${index}`, name, { execution_id: 'same-run' })
+        passed(result)
+        assert.doesNotMatch(textOf(result), /无需再次回读|完全相同参数|总量兜底/)
+      }
+    }
+    assert.equal(executions.length, 8)
+    registerEcho(harness.ctx, 'run_webtest_suite', 'submitted', executions)
+    denied(await call(harness, 'non-polling', 'run_webtest_suite'), '总量兜底上限 0')
+    assert.equal(executions.length, 8, 'denied business work must not execute')
+  })
+
   await t.test('counts targets, domains, empty probes and repeated results in real calls', async (t) => {
     const harness = await toolHarness(t, { maxIdentical: 2, maxTarget: 2, maxDomainNavigations: 2 })
     registerEcho(harness.ctx, 'run_webtest_suite')
