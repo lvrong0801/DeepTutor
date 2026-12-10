@@ -50,7 +50,7 @@ def _max_concurrency(category: str) -> int:
 MAX_TOTAL_REQUESTS = 5_000_000
 MAX_SAMPLES = 50_000  # 超出后水库采样,控制内存
 
-DEFAULT_GRAPHS_URL = "http://127.0.0.1:2026"
+DEFAULT_GRAPHS_URL = settings.langgraph_api_url
 
 # llm 数据集 prompt 列名自动探测顺序(用户显式 dataset_field 优先)
 DATASET_FIELD_CANDIDATES = (

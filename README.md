@@ -255,12 +255,37 @@ DeepTutor is an agent-native learning workspace that connects tutoring, problem 
 
 ### TestLab 完整服务启动
 
-在普通终端进入本仓库根目录，执行：
+这是源码部署入口，不是把 PyPI 的 `deeptutor[full]` extras 当作 TestLab 安装包。首次使用需要 **Python 3.11–3.13**、已启动的 Docker、**Node.js 22 LTS/npm**（生产前端构建要求 20+；本方 Windows 验证使用 22），以及 PATH 中的 [uv](https://docs.astral.sh/uv/)。在普通终端进入本仓库根目录，执行：
 
-```powershell
-python scripts/testlab_stack.py start
+```shell
+# 新部署：创建本 checkout 的 .env 和隔离 PG/Redis，安装完整源码依赖、
+# 初始化业务表和管理员，再构建前端。管理员密码至少 12 字符，只用于 stdin。
+# PowerShell：
+$env:TESTLAB_ADMIN_PASSWORD = Read-Host "新管理员密码（至少12位）"
+python scripts/testlab_stack.py prepare --with-local-services --initialize
+Remove-Item Env:TESTLAB_ADMIN_PASSWORD
+
+# Bash：
+# read -s -p "新管理员密码（至少12位）: " TESTLAB_ADMIN_PASSWORD
+# export TESTLAB_ADMIN_PASSWORD
+# python scripts/testlab_stack.py prepare --with-local-services --initialize
+# unset TESTLAB_ADMIN_PASSWORD
+
+python scripts/testlab_stack.py start --foreground
+# 另一个终端查看状态：
 python scripts/testlab_stack.py status
 ```
+
+`prepare` 在完整应用导入前转发到标准库准备脚本，因此新 clone 不需要预先存在 `.venv`。Python 安装入口是 `requirements/full.txt`，随后以 `--no-deps -e .` 注册当前源码；不会上传或复制开发机的 `.venv`。它会执行 `npm ci --legacy-peer-deps` 并生成生产前端，不会启动服务、调用模型或接管其他数据卷。
+
+- 新 `.env` 会生成独立数据库/Redis 密码及 JWT 密钥，默认启用登录；`admin@test.com` 是初始管理员邮箱。配置文件被 Git 排除，请自行保存，不要提交密码。
+- 应用默认端口为 backend `8200`、LangGraph `2026`、前端 `3782`、worker 健康端口 `2027/2028`。在同一机器部署另一份 clone 时，必须在首次 `prepare` 前通过四个明确变量（`TESTLAB_BACKEND_PORT`、`TESTLAB_LANGGRAPH_PORT`、`TESTLAB_FRONTEND_PORT`、`TESTLAB_LG_WORKER_PORT`）留出整段空闲端口，例如 `18200 / 12026 / 13782 / 12027`。不会自动借用另一份 clone 的监听端口。PowerShell 可用 `$env:TESTLAB_BACKEND_PORT="18200"` 等逐项设置；Bash 用 `export TESTLAB_BACKEND_PORT=18200`。已有 `.env` 则先编辑其中对应的值，再复跑普通 `prepare` 经统一启动器构建公开前端配置。worker 基准端口必须使其后续端口不与其他应用端口重复；`TESTLAB_LG_WORKERS=0` 可回退到 LangGraph 进程内的队列。
+- 普通启动以 checkout 的 `.env` 为持久部署配置，其中的端口、服务地址和认证字段优先于调用进程的临时同名变量；只有配置未指定的字段才可由环境补充。首次 `prepare` 可用四个应用端口环境变量生成自定义配置；已有 `.env` 时必须编辑配置，临时变量只参与冲突预检、不改写它，也不会覆盖已绑定的数据库端点。普通启动会按端口生成 LangGraph API 地址、前端 `PORT`/`BACKEND_PORT`、MCP API 地址和后端内部服务地址。分离主机部署时再显式设置 `PLATFORM_REST_URL`、`LANGGRAPH_API_EXTERNAL_URL`；若前端服务器不能通过回环地址访问后端，显式设置 `NEXT_PUBLIC_API_BASE_EXTERNAL`。变更需要重建的前端公开变量时，需在 `restart` 成功停止服务后执行。
+- `--with-local-services` 只创建/复用带当前 checkout 标签的 `deeptutor-*` PostgreSQL、Redis 和数据卷。已有 `postgres` 容器或 `postgres_data` 卷不会被覆盖或接管。默认端口为 5432/6379；占用时会停止，应在首次执行前用 `TESTLAB_PREPARE_POSTGRES_PORT` / `TESTLAB_PREPARE_REDIS_PORT` 选择空闲端口。失败后的待完成配置复用原密码，可在尚未创建容器时改用空闲端口；同名端口不变可原样重跑。容器创建后恢复会读取并绑定它们原来的本机端口，不会重建、改绑或换密码。已绑定配置再次执行只进行幂等检查。
+- 已有数据库时，先 `python scripts/testlab_stack.py prepare --create-env`，再手动填写 `.env` 的连接与认证设置，然后执行不含这两个选项的 `prepare` 安装依赖。不要对已有库传 `--initialize`；已有数据迁移应先备份并核对 Alembic 版本。可显式用 `TESTLAB_ENV_FILE` 选择旧配置。
+- `--initialize` 只对准备器标记的新隔离空库生效，管理员已经存在时不会重置密码。跳过初始化会打印未完成提示。`python scripts/migrate_testlab.py --initialize` 提供独立交互式密码输入。
+- LangGraph 使用仓库内置 API **0.5.23**、自有 Postgres runtime 和 PyPI 官方 `langgraph-api==0.5.23` 提供的 `langgraph_license`，不能把它当作独立 PyPI 包或替换成无许可声明的本地 shim。其 Elastic-2.0 组件及其他第三方模块的许可仍以各自原始许可和清单为准，公开使用前必须核对授权。`LANGSMITH_API_KEY` / `LANGGRAPH_CLOUD_LICENSE_KEY` 仅供拥有相应许可时使用；此入口不应被解读为商业部署授权。部分 TestLab 源码保留生产性非商业用途声明，也有第三方 vendor 未附原始许可文件；根目录 Apache-2.0 文本不自动覆盖这些组件或原有权利声明。
+- 可选 DSH 的 Node 解释器来自 `TESTLAB_DSH_NODE_BIN` 或 PATH，不再使用开发机器的绝对路径。
 
 也可以使用已配置好的项目虚拟环境解释器替代 `python`。`start` 默认执行：`backend :8200 -> frontend dependencies/production build -> enabled MCP -> LangGraph :2026 -> queue workers`。需要本机已有 Node.js/npm 和项目 Python 依赖。`DEEPTUTOR_HOME` 固定到当前仓库，生产构建读取 `data/user/settings/system.json` 的公开 API 地址与认证配置。Frontend dependency installation is automatic when `web/node_modules` is missing. Source fingerprints avoid unnecessary rebuilding; production builds are written to `web/.next-build` and published to `web/.next-web`, never to the ordinary development `.next` output.
 

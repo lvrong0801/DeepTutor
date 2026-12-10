@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""DeepTutor 自有的 LangGraph API 启动脚本(:2026,postgres 运行时)。
+"""DeepTutor 自有的 LangGraph API 启动脚本(默认 :2026，postgres 运行时)。
+
+TESTLAB_LANGGRAPH_PORT 可配置 API 端口；TESTLAB_FRONTEND_PORT 配置前端 CORS。
 
 graph 定义全部走已融合的 deeptutor.testlab_backend.agents.*,不再依赖外部仓库;
 运行时栈用 pip 装好的 langgraph-api/checkpoint + DeepTutor 仓库内置的
@@ -50,9 +52,10 @@ def _register_runtime_postgres_alias() -> None:
     print(f"🩹 已注册顶层别名 {base} <- {real}")
 
 def _heal_langgraph_api_openapi() -> None:
-    """langgraph-api 0.8.7 的 wheel 不带 openapi.json，validation.py 却要读
-    site-packages/openapi.json。uv sync 会把这种"无主文件"清掉，导致启动
-    FileNotFoundError。这里自动从原平台 venv 补一份（幂等）。"""
+    """A wheel may omit openapi.json; only an explicit source may supply a replacement.
+
+    The tracked vendor copy is authoritative for this source-launched runtime.
+    """
     import shutil
     import site
 
@@ -71,10 +74,8 @@ def _heal_langgraph_api_openapi() -> None:
         if target.exists():
             done_any = True
             continue
-        candidates = [
-            Path(r"D:/A-lvrong/PythonProject/ai-automatic-test-platform/.venv/Lib/site-packages/openapi.json"),
-            Path(r"D:/A-lvrong/PythonProject/ai-automatic-test-platform/openapi.json"),
-        ]
+        configured = os.environ.get("TESTLAB_LANGGRAPH_OPENAPI_SOURCE", "").strip()
+        candidates = [Path(configured)] if configured else []
         for src in candidates:
             if src.exists():
                 shutil.copyfile(src, target)
@@ -85,73 +86,18 @@ def _heal_langgraph_api_openapi() -> None:
         print("⚠️  未找到 openapi.json 源文件，langgraph-api 校验层可能启动失败")
 
 
-def _heal_langgraph_runtime_shim() -> None:
-    """langgraph_api 0.8.7 `from langgraph_runtime.database import connect`
-    需要 langgraph_runtime 分发 shim（按 LANGGRAPH_RUNTIME_EDITION 转发到
-    langgraph_runtime_<edition>）。该 shim 不属于任何 wheel，uv sync 会清掉，
-    这里按原平台实现自动重建（幂等）。"""
-    import site
+def _require_langgraph_distribution() -> None:
+    """Do not manufacture a runtime distribution or license implementation."""
+    import importlib.util
 
-    target_dir = None
-    for d in site.getsitepackages():
-        if d.replace("\\", "/").endswith("site-packages"):
-            target_dir = Path(d) / "langgraph_runtime"
-            break
-    if target_dir is None or (target_dir / "__init__.py").exists():
-        return
-
-    target_dir.mkdir(parents=True, exist_ok=True)
-    (target_dir / "__init__.py").write_text(
-        '''import importlib.util
-import os
-import sys
-
-import structlog
-
-logger = structlog.stdlib.get_logger(__name__)
-
-try:
-    RUNTIME_EDITION = os.environ["LANGGRAPH_RUNTIME_EDITION"]
-    RUNTIME_PACKAGE = f"langgraph_runtime_{RUNTIME_EDITION}"
-except KeyError:
-    raise ValueError(
-        "LANGGRAPH_RUNTIME_EDITION environment variable is not set."
-        " Expected LANGGRAPH_RUNTIME_EDITION to be set to one of:\\n"
-        " - inmem\\n"
-        " - postgres\\n"
-        " - community\\n"
-    ) from None
-if importlib.util.find_spec(RUNTIME_PACKAGE):
-    backend = importlib.import_module(RUNTIME_PACKAGE)
-    logger.info(f"Using {RUNTIME_PACKAGE}")
-else:
-    raise ImportError(
-        "Langgraph runtime backend not found. Please install with "
-        f'`pip install "langgraph-runtime-{RUNTIME_EDITION}"`'
-    ) from None
-
-# All runtime backends share the same API
-for module_name in (
-    "checkpoint",
-    "database",
-    "lifespan",
-    "ops",
-    "retry",
-    "store",
-    "metrics",
-    "routes",
-):
-    mod = getattr(backend, module_name, None)
-    if mod is not None:
-        sys.modules["langgraph_runtime." + module_name] = mod
-''',
-        encoding="utf-8",
-    )
-    print(f"🩹 已重建 langgraph_runtime 分发 shim: {target_dir}")
+    if importlib.util.find_spec("langgraph_runtime") is None:
+        raise RuntimeError(
+            "缺少官方 langgraph_runtime 分发入口；拒绝写入 site-packages shim。"
+            "请使用经核验且许可有效的 LangGraph Agent Server 部署"
+        )
 
 
-_heal_langgraph_api_openapi()
-_heal_langgraph_runtime_shim()
+_require_langgraph_distribution()
 
 # DSH is the sole execution driver; no legacy message-reducer hook is imported.
 
@@ -216,39 +162,15 @@ def _heal_case_gen_task_state() -> None:
 # the independent queue workers; no per-agent legacy runtime selector remains.
 
 def _build_env_overrides() -> dict[str, str]:
-    """从 .env 里抽 POSTGRES_URI / REDIS_URI;DeepTutor 根目录没有 .env 时
-    回退到测试平台后端同一份 TESTLAB_ENV_FILE(默认原平台根 .env)。"""
-    env: dict[str, str] = {}
-    candidates = [DEEP_ROOT / ".env"]
-    if not candidates[0].exists():
-        candidates.insert(0, Path(
-            os.environ.get("TESTLAB_ENV_FILE")
-            or r"D:/A-lvrong/PythonProject/ai-automatic-test-platform/.env"
-        ))
-    for env_file in candidates:
-        if env_file.exists():
-            try:
-                from dotenv import main as _dotenv_main
+    """Resolve persistent connections from this checkout, never a legacy host."""
+    from deeptutor.runtime.testlab_env import connection_settings, testlab_ports
 
-                for key, value in _dotenv_main.dotenv_values(str(env_file)).items():
-                    if value is not None:
-                        env[key] = value
-            except Exception:
-                pass
-            break
-
-    postgres_uri = (
-        env.get("POSTGRES_URI")
-        or env.get("DATABASE_URI")
-        or "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/testlab?sslmode=require"
-    )
-    # .env 里是 SQLAlchemy 风格 driver 限定;psycopg 只认 postgresql://
-    if postgres_uri.startswith("postgresql+psycopg://"):
-        postgres_uri = postgres_uri.replace("postgresql+psycopg://", "postgresql://", 1)
-    redis_uri = env.get("REDIS_URI") or "redis-1.c267.cn-east-1.paas.l-col.space:6379"
-    if redis_uri and "@" not in redis_uri:
-        # 本地调试兜底;正式跑请在 .env 里给完整地址
-        redis_uri = f"redis://default:cjmzd5machk4@{redis_uri}/0"
+    # The one resolver also validates explicit overrides before any database work.
+    ports = testlab_ports(DEEP_ROOT)
+    langgraph_port = ports["langgraph"]
+    frontend_port = ports["frontend"]
+    postgres_uri, redis_uri = connection_settings(DEEP_ROOT)
+    env = {}
     migrations = env.get("MIGRATIONS_PATH") or str(
         DEEP_ROOT / "deeptutor" / "testlab_backend" / "agents" / "migrations"
     )
@@ -300,13 +222,13 @@ def _build_env_overrides() -> dict[str, str]:
         "LANGSMITH_LANGGRAPH_API_VARIANT": "local_dev",
         "LANGGRAPH_DISABLE_FILE_PERSISTENCE": "false",
         "LANGGRAPH_ALLOW_BLOCKING": "true",
-        "LANGGRAPH_API_URL": "http://127.0.0.1:2026",
+        "LANGGRAPH_API_URL": f"http://127.0.0.1:{langgraph_port}",
         "LANGGRAPH_DEFAULT_RECURSION_LIMIT": "2000",
         "CORS_CONFIG": json.dumps(
             {
                 "allow_origins": [
-                    "http://localhost:3782",
-                    "http://127.0.0.1:3782",
+                    f"http://localhost:{frontend_port}",
+                    f"http://127.0.0.1:{frontend_port}",
                     "http://localhost:3000",
                     "http://127.0.0.1:3000",
                     "http://localhost:3001",
@@ -357,8 +279,10 @@ def _build_env_overrides() -> dict[str, str]:
 
 
 def main() -> None:
-    """主入口:env → patch → 走 langgraph_api.cli.run_server(postgres runtime)。"""
-    print("🚀 Starting DeepTutor LangGraph API Server (:2026, postgres)...")
+    """主入口:env → patch → 启动当前检出的 LangGraph postgres runtime。"""
+    from deeptutor.runtime.testlab_env import testlab_ports
+    port = testlab_ports(DEEP_ROOT)["langgraph"]
+    print(f"🚀 Starting DeepTutor LangGraph API Server (:{port}, postgres)...")
 
     overrides = _build_env_overrides()
     os.environ.update(overrides)
@@ -368,10 +292,10 @@ def main() -> None:
     _heal_case_gen_task_state()
 
     print("\n" + "=" * 60)
-    print("📍 Server URL: http://127.0.0.1:2026")
-    print("📚 API Documentation: http://127.0.0.1:2026/docs")
-    print("🎨 Studio UI: http://127.0.0.1:2026/ui")
-    print("💚 Health Check: http://127.0.0.1:2026/ok")
+    print(f"📍 Server URL: http://127.0.0.1:{port}")
+    print(f"📚 API Documentation: http://127.0.0.1:{port}/docs")
+    print(f"🎨 Studio UI: http://127.0.0.1:{port}/ui")
+    print(f"💚 Health Check: http://127.0.0.1:{port}/ok")
     print("=" * 60)
 
     try:
@@ -406,7 +330,7 @@ def main() -> None:
         config = uvicorn.Config(
             "langgraph_api.server:app",
             host="0.0.0.0",
-            port=2026,
+            port=port,
             reload=False,
             access_log=False,
             loop="asyncio",

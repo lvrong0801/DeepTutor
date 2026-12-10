@@ -34,6 +34,20 @@ class _AcceptedConnection:
         return None
 
 
+def test_frontend_auth_uses_explicit_testlab_switches(tmp_path, monkeypatch) -> None:
+    for key in ("AUTH_ENABLED", "NEXT_PUBLIC_AUTH_ENABLED", "DEEPTUTOR_AUTH_ENABLED", "NEXT_PUBLIC_AUTH_DISABLED"):
+        monkeypatch.delenv(key, raising=False)
+    assert launcher._source_auth_enabled(
+        tmp_path, process_env={"AUTH_DISABLED": "false", "NEXT_PUBLIC_AUTH_ENABLED": "true"}
+    ) is True
+    assert launcher._source_auth_enabled(tmp_path, process_env={"AUTH_DISABLED": "true"}) is False
+    with pytest.raises(RuntimeError, match="矛盾"):
+        launcher._source_auth_enabled(
+            tmp_path,
+            process_env={"AUTH_DISABLED": "false", "NEXT_PUBLIC_AUTH_ENABLED": "false"},
+        )
+
+
 def test_loopback_health_checks_ignore_configured_proxy(monkeypatch) -> None:
     """A proxy must not make healthy local backend/frontend probes fail."""
 

@@ -18,7 +18,7 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = None
-VERSION_TABLE = "skill_evolution_alembic_version"
+VERSION_TABLE = config.get_main_option("version_table", "skill_evolution_alembic_version")
 
 
 def run_migrations_offline() -> None:
@@ -64,5 +64,9 @@ def run_migrations_online() -> None:
 
 if context.is_offline_mode():
     run_migrations_offline()
+elif "connection" in config.attributes:
+    # The deployment orchestrator uses one async/sync transaction. Reusing this
+    # connection avoids nested asyncio.run() and an unrelated second connection.
+    do_run_migrations(config.attributes["connection"])
 else:
     run_migrations_online()

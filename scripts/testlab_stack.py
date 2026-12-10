@@ -6,7 +6,12 @@
   langgraph :2026  scripts/start_langgraph_2026.py    健康 /ok
   web       :3782  node ./scripts/dev.mjs -p 3782     健康 /testlab/projects
 
+端口来自 .env 的 TESTLAB_BACKEND_PORT、TESTLAB_LANGGRAPH_PORT、
+TESTLAB_FRONTEND_PORT、TESTLAB_LG_WORKER_PORT（默认如下；.env 优先于临时环境，未配置时环境可补充）。
+worker 健康端口从基准值依次递增，默认 2027、2028。
+
 用法:
+  python scripts/testlab_stack.py prepare [准备参数]   # 首次部署；参数见 prepare --help
   python scripts/testlab_stack.py start                 # 后台起全部(已在跑的自动跳过)
   python scripts/testlab_stack.py start --only 8200     # 只起某一个;完整流程用 start 不带 --only
   python scripts/testlab_stack.py start --no-mcp        # 显式跳过 MCP 编排,最终状态标记降级
@@ -24,7 +29,7 @@ DeepSeek Harness headless 入口(B 档 A/B 试验):
   → 网关/key 由 .credentials.yaml 与 .env 提供(KIMI_K3_API_KEY)。
 
 默认启动链:
-  原 PostgreSQL 容器(postgres:16 + postgres_data) -> backend :8200 健康
+  .env 指定的 PostgreSQL（新部署隔离资源，或显式迁移的旧部署）-> backend :8200 健康
   -> 前端依赖/构建/standalone -> enabled MCP -> LangGraph :2026 -> queue workers。
   web_mode=start 时,若需要启动新前端,自动安装缺失的
   web 依赖,按源码与公开环境 fingerprint 复用或构建生产产物,再发布到
@@ -69,9 +74,14 @@ from pathlib import Path
 from contextlib import contextmanager
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# DSH 24.9.0 is a separate runtime baseline from the host's Node. Do not let a
-# WorkBuddy/IDE PATH override silently select its different Node major version.
-DSH_NODE_BIN_LOCAL = Path("D:/Node.js/node.exe")
+# Preparation must reach its stdlib-only CLI before application imports. This
+# also makes `prepare --help` work in a fresh checkout without a .venv.
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "prepare":
+    raise SystemExit(subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "prepare_testlab.py"), *sys.argv[2:]],
+        cwd=REPO_ROOT,
+        check=False,
+    ).returncode)
 PROJECT_TEMP = REPO_ROOT / "data" / "tmp"
 PROJECT_TEMP.mkdir(parents=True, exist_ok=True)
 # Set a writable temp root before importing service modules. Windows launcher
@@ -86,8 +96,25 @@ from deeptutor.runtime.home import DEEPTUTOR_HOME_ENV
 os.environ[DEEPTUTOR_HOME_ENV] = str(REPO_ROOT)
 
 from deeptutor.runtime.frontend_settings import source_frontend_settings
+from deeptutor.runtime.testlab_env import read_public_env, testlab_env_file, testlab_ports
+_DEPLOYMENT_ENV_KEYS = (
+    "AUTH_ENABLED", "DEEPTUTOR_AUTH_ENABLED", "NEXT_PUBLIC_AUTH_ENABLED",
+    "AUTH_DISABLED", "NEXT_PUBLIC_AUTH_DISABLED", "SECRET_KEY",
+    "POSTGRES_HOST", "POSTGRES_PORT", "POSTGRES_USER", "POSTGRES_PASSWORD",
+    "POSTGRES_DB", "POSTGRES_URI", "DATABASE_URI", "REDIS_URI",
+    "PLATFORM_REST_URL", "LANGGRAPH_API_URL", "LANGGRAPH_API_EXTERNAL_URL",
+    "NEXT_PUBLIC_API_BASE_EXTERNAL", "NEXT_PUBLIC_API_BASE",
+    "TESTLAB_BACKEND_PORT", "TESTLAB_LANGGRAPH_PORT",
+    "TESTLAB_FRONTEND_PORT", "TESTLAB_LG_WORKER_PORT", "TESTLAB_LG_WORKERS",
+    "TESTLAB_POSTGRES_CONTAINER", "TESTLAB_PREPARED_SERVICES",
+)
+_saved_deployment_environment = read_public_env(testlab_env_file(REPO_ROOT))
+for _key in _DEPLOYMENT_ENV_KEYS:
+    if _key in _saved_deployment_environment:
+        os.environ[_key] = _saved_deployment_environment[_key]
 from deeptutor.runtime.postgres_dependency import (
     PostgresDependencyError,
+    configured_target,
     ensure_postgres,
 )
 
@@ -96,7 +123,7 @@ def ensure_testlab_dependencies(services: list[Service]) -> None:
     """Restore the shared PG before either backend or LangGraph needs it."""
     if not any(service.key in {"backend_8200", "langgraph_2026"} for service in services):
         return
-    print("▶ PostgreSQL (原 postgres 容器,保留 postgres_data)", flush=True)
+    print(f"▶ PostgreSQL ({configured_target()})", flush=True)
     target, message = ensure_postgres()
     print(f"  ✅ {target}: {message}", flush=True)
 
@@ -236,13 +263,13 @@ class Service:
         return f"http://127.0.0.1:{self.port}{self.health_path}"
 
 
-def _web_command(web_mode: str) -> list[str]:
+def _web_command(web_mode: str, frontend_port: int = 3782) -> list[str]:
     node = shutil.which("node") or "node"
     if web_mode == "start":
         runtime = REPO_ROOT / "web" / DEFAULT_STANDALONE_RUNTIME_DIRNAME
         return [node, str(runtime / "server.js")]
     # dev 模式绕开 npm predev(会批量删 public/pdfjs/cmaps)
-    return [node, "./scripts/dev.mjs", "-p", "3782"]
+    return [node, "./scripts/dev.mjs", "-p", str(frontend_port)]
 
 
 def _build_web_runtime(*, foreground: bool = False) -> tuple[Path, str]:
@@ -273,33 +300,48 @@ def build_services(web_mode: str = "start") -> list[Service]:
     # 0 = 单进程内嵌队列(老行为);>0 时 :2026 退化纯 API(LANGGRAPH_API_ONLY=1),
     # 执行全部交给 langgraph_worker_N(健康端口 2027、2028...)。
     # 全局执行并发 = worker 数 × 每进程 8 槽(scripts/start_langgraph_2026.py)。
-    lg_workers = int(os.environ.get("TESTLAB_LG_WORKERS", "2") or 0)
-    web_command = _web_command(web_mode)
+    ports = testlab_ports(REPO_ROOT)
+    backend_port = ports["backend"]
+    langgraph_port = ports["langgraph"]
+    frontend_port = ports["frontend"]
+    raw_workers = read_public_env(testlab_env_file(REPO_ROOT)).get("TESTLAB_LG_WORKERS") or "2"
+    try:
+        lg_workers = int(raw_workers)
+    except ValueError as exc:
+        raise RuntimeError("TESTLAB_LG_WORKERS 必须是非负整数") from exc
+    if lg_workers < 0 or lg_workers > 2:
+        raise RuntimeError("TESTLAB_LG_WORKERS 当前仅支持 0、1、2 个 worker")
+    web_command = _web_command(web_mode, frontend_port)
     services = [
         Service(
             key="backend_8200",
-            name="backend :8200",
-            port=8200,
+            name=f"backend :{backend_port}",
+            port=backend_port,
             health_path="/api/v2/auth/me",
             command=source_python_command(REPO_ROOT, [
-                "-m", "uvicorn", "deeptutor.api.main:app", "--host", "0.0.0.0", "--port", "8200",
+                "-m", "uvicorn", "deeptutor.api.main:app", "--host", "0.0.0.0",
+                "--port", str(backend_port),
             ]),
             startup_timeout=120.0,
             extra_env={"DEEPTUTOR_ENABLE_TESTLAB": "1"},
         ),
         Service(
             key="langgraph_2026",
-            name="langgraph :2026",
-            port=2026,
+            name=f"langgraph :{langgraph_port}",
+            port=langgraph_port,
             health_path="/ok",
             command=source_python_command(REPO_ROOT, ["scripts/start_langgraph_2026.py"]),
             startup_timeout=150.0,
-            extra_env={"LANGGRAPH_API_ONLY": "1"} if lg_workers else {},
+            extra_env={
+                "TESTLAB_LANGGRAPH_PORT": str(langgraph_port),
+                "TESTLAB_FRONTEND_PORT": str(frontend_port),
+                **({"LANGGRAPH_API_ONLY": "1"} if lg_workers else {}),
+            },
         ),
         Service(
             key="web_3782",
-            name="web :3782",
-            port=3782,
+            name=f"web :{frontend_port}",
+            port=frontend_port,
             health_path="/testlab/projects",
             command=web_command,
             cwd=Path(web_command[-1]).parent if web_mode == "start" else REPO_ROOT / "web",
@@ -309,14 +351,18 @@ def build_services(web_mode: str = "start") -> list[Service]:
             # middleware 里 resolveBackendApiBase() 需要 BACKEND_PORT(找不到会回落到
             # 默认 http://127.0.0.1:8001,把 /api/* 全部代理到错的端口 → 501)
             extra_env=(
-                {"PORT": "3782", "HOSTNAME": "127.0.0.1", "BACKEND_PORT": "8200"}
+                {"PORT": str(frontend_port), "HOSTNAME": "127.0.0.1", "BACKEND_PORT": str(backend_port)}
                 if web_mode == "start"
                 else {}
             ),
         ),
     ]
     for idx in range(1, lg_workers + 1):
-        port = 2026 + idx
+        port = ports["worker"] + idx - 1
+        if port > 65535 or port in {
+            ports["backend"], ports["langgraph"], ports["frontend"],
+        }:
+            raise RuntimeError("queue worker 端口越界或与其他 TestLab 服务重复")
         services.append(
             Service(
                 key=f"langgraph_worker_{idx}",
@@ -945,8 +991,11 @@ def child_env() -> dict[str, str]:
     proj_tmp.mkdir(parents=True, exist_ok=True)
     env["TEMP"] = str(proj_tmp)
     env["TMP"] = str(proj_tmp)
-    if IS_WINDOWS and "TESTLAB_DSH_NODE_BIN" not in env and DSH_NODE_BIN_LOCAL.is_file():
-        env["TESTLAB_DSH_NODE_BIN"] = str(DSH_NODE_BIN_LOCAL)
+    if "TESTLAB_DSH_NODE_BIN" not in env:
+        # Never bake a developer's absolute Node path into a public checkout.
+        node = shutil.which("node")
+        if node:
+            env["TESTLAB_DSH_NODE_BIN"] = node
     configure_source_runtime(env, REPO_ROOT)
     return env
 
@@ -1496,7 +1545,9 @@ def wait_healthy(service: Service, pid: int | None, timeout: float) -> bool:
 # MCP 注册表编排(完整启动验证进程与工具握手;status 不发起新连接)
 # --------------------------------------------------------------------------- #
 def mcp_api(path: str, method: str = "GET", timeout: int = 30) -> dict | list:
-    request = urllib.request.Request(f"http://127.0.0.1:8200{path}", method=method)
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{testlab_ports(REPO_ROOT)['backend']}{path}", method=method,
+    )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
@@ -1718,8 +1769,9 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
                 stale_generations.add(service.key)
                 print(f"  ⛔ {service.name}: {exc};健康端口不代表已装载新代码", flush=True)
     if os.environ.get("TESTLAB_SUPERVISED_WORKER"):
-        if not health_ok(Service("langgraph_api", "langgraph API", 2026, "/ok")):
-            print("❌ :2026 LangGraph API 不可达，拒绝启动 worker")
+        port = testlab_ports(REPO_ROOT)["langgraph"]
+        if not health_ok(Service("langgraph_api", "langgraph API", port, "/ok")):
+            print(f"❌ :{port} LangGraph API 不可达，拒绝启动 worker")
             return 3
         service = next(
             service for service in services
@@ -1802,10 +1854,10 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
             print("  ✅ 已在运行且健康,跳过")
         elif service.key.startswith("langgraph_") and args.mcp and not mcp_prepared and not failures:
             if not health_ok(Service(
-                "backend_readiness", "backend :8200", 8200, "/health"
+                "backend_readiness", "backend", testlab_ports(REPO_ROOT)["backend"], "/health"
             )):
-                print("  ❌ backend :8200 尚未就绪,不能编排 MCP/LangGraph", flush=True)
-                failures.append("backend :8200 未就绪")
+                print("  ❌ backend 尚未就绪,不能编排 MCP/LangGraph", flush=True)
+                failures.append(f"backend :{testlab_ports(REPO_ROOT)['backend']} 未就绪")
                 break
             # Start/test MCP before the freshly needed agent child, never after.
             mcp_ok = ensure_mcps()
@@ -1873,8 +1925,10 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
     # fresh child was necessary on this invocation. Do it early enough that
     # a completely cold start gets its local MCP before app requests arrive.
     if full_stack and args.mcp and not mcp_prepared and not failures:
-        if not health_ok(Service("backend_readiness", "backend :8200", 8200, "/health")):
-            failures.append("backend :8200 未就绪")
+        if not health_ok(Service(
+            "backend_readiness", "backend", testlab_ports(REPO_ROOT)["backend"], "/health"
+        )):
+            failures.append("backend 未就绪")
         else:
             mcp_ok = ensure_mcps()
             mcp_prepared = True
@@ -2357,7 +2411,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
         except (OSError, ValueError, RuntimeError, SystemExit) as exc:
             print(f"❌ 重启前置构建失败,未停止现有服务: {exc}", flush=True)
             return 1
-    backend = Service("backend_readiness", "backend :8200", 8200, "/health")
+    backend = Service("backend_readiness", "backend", testlab_ports(REPO_ROOT)["backend"], "/health")
     mcp_preflight_done = False
     if args.mcp and any(key.startswith("langgraph_") for key in explicit_keys) and health_ok(backend):
         if not ensure_mcps():
@@ -2459,15 +2513,17 @@ def cmd_dsh(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="DeepTutor 测试平台三件套启动器 (8200 / 2026 / 3782)",
+        description="DeepTutor 测试平台三件套启动器 (默认 8200 / 2026 / 3782)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
+    # `prepare` is forwarded to the stdlib-only script before application
+    # imports; normal service management uses the arguments below.
     parser.add_argument("action", nargs="?", default="start", choices=["start", "stop", "status", "restart", "dsh", "browser-login"])
     parser.add_argument("task", nargs="*", help='dsh 子命令的任务文本(仅 action=dsh 时有效),如: dsh "打开百度 截图"')
     parser.add_argument(
         "--only", action="append", default=None,
-        help="只操作指定服务: 8200,2026,2027,2028,3782 或 key；可用逗号分隔或重复 --only",
+        help="只操作指定服务: 默认 8200,2026,2027,2028,3782 或配置后的端口/key；可用逗号分隔或重复 --only",
     )
     parser.add_argument("--browser", default=None, help="browser-login 的 BrowserSkill 扩展实例 ID（在专用 profile 的扩展中复制）")
     parser.add_argument("--foreground", action="store_true", help="start 后前台跟随日志,Ctrl+C 只停止本轮启动的进程")
@@ -2481,7 +2537,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mcp", action=argparse.BooleanOptionalAction, default=True,
-        help="默认按 8200 注册表启动/核对 enabled MCP;--no-mcp 显式降级",
+        help="默认按 TESTLAB_BACKEND_PORT（8200）的注册表启动/核对 enabled MCP;--no-mcp 显式降级",
     )
     # dsh 附加参数透传 — 这些 flag 只在 action=dsh 时生效, 不会污染 stack 主命令
     parser.add_argument("--json", action="store_true", help="[dsh] 输出 newline-delimited JSON events")

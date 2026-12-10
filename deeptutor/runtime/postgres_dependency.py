@@ -1,9 +1,11 @@
 """Restore the existing TestLab PostgreSQL dependency without application imports.
 
-The CLI deliberately manages only the already-provisioned ``postgres`` container.
-It never creates a database, replaces a container, or reads database credentials.
-The backend still resolves its connection and credentials from the same legacy
-``TESTLAB_ENV_FILE`` as ``testlab_backend.config.settings``.
+The explicit preparation command creates checkout-scoped Docker resources.
+This startup check can restore those resources or the deliberately migrated,
+already-provisioned ``postgres`` container. It never creates a database,
+replaces a container, or reads database credentials.
+The backend resolves its connection and credentials from this checkout's
+``.env`` or an explicitly supplied ``TESTLAB_ENV_FILE``.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from urllib.parse import unquote, urlparse
 
 
 DEFAULT_CONTAINER = "postgres"
-DEFAULT_ENV_FILE = Path(r"D:\A-lvrong\PythonProject\ai-automatic-test-platform\.env")
+DEFAULT_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -112,6 +114,7 @@ def _inspect_container(docker: str, name: str) -> dict:
     # Select only identity/lifecycle fields: container env and passwords never enter output.
     format_string = (
         '{"image":{{json .Config.Image}},"status":{{json .State.Status}},'
+        '"labels":{{json .Config.Labels}},'
         '"ports":{{json .HostConfig.PortBindings}},"mounts":{{json .Mounts}}}'
     )
     result = _run_docker(docker, ["inspect", name, "--format", format_string])
@@ -124,6 +127,35 @@ def _inspect_container(docker: str, name: str) -> dict:
         return json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise PostgresDependencyError(f"无法识别 PostgreSQL 容器 {name} 的身份") from exc
+
+
+def _verify_managed_container(container: dict, target: PostgresTarget, name: str, project_root: Path) -> None:
+    """Start only the prepared database whose identity, volume and port all agree."""
+    labels = container.get("labels") or {}
+    if labels.get("com.deeptutor.managed") != "testlab-prepare-v1":
+        raise PostgresDependencyError(f"容器 {name} 缺少部署归属标签；拒绝启动")
+    if labels.get("com.deeptutor.project-root") != str(project_root.resolve()):
+        raise PostgresDependencyError(f"容器 {name} 属于其他部署目录；拒绝启动")
+    expected = {
+        "image": "postgres:16",
+        "ports": {"5432/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(target.port)}]},
+    }
+    for key, value in expected.items():
+        if container.get(key) != value:
+            raise PostgresDependencyError(f"容器 {name} 的 {key} 与已保存的部署身份不一致；拒绝启动")
+    expected_mount = {
+        "Type": "volume", "Name": f"{name.removesuffix('-postgres')}-pgdata",
+        "Destination": "/var/lib/postgresql/data", "RW": True,
+    }
+    if not any(
+        all(mount.get(key) == value for key, value in expected_mount.items())
+        for mount in container.get("mounts") or []
+    ):
+        raise PostgresDependencyError(f"容器 {name} 的数据卷与已保存的部署身份不一致；拒绝启动")
+
+
+def _environment_setting(name: str) -> str:
+    return _environment_value(name, Path(os.environ.get("TESTLAB_ENV_FILE") or DEFAULT_ENV_FILE), os.environ)
 
 
 def _verify_existing_container(container: dict, target: PostgresTarget, name: str) -> None:
@@ -168,9 +200,13 @@ def ensure_postgres(
         raise PostgresDependencyError(
             f"配置的 PostgreSQL {target} 不是本机实例；不会擅自启动本机替代数据库"
         )
-    name = container_name or os.environ.get("TESTLAB_POSTGRES_CONTAINER", DEFAULT_CONTAINER)
-    if name != DEFAULT_CONTAINER:
-        raise PostgresDependencyError("本启动器只接管已核验的现有 postgres 容器")
+    name = container_name or _environment_setting("TESTLAB_POSTGRES_CONTAINER") or DEFAULT_CONTAINER
+    managed = (
+        _environment_setting("TESTLAB_PREPARED_SERVICES") == "local-docker-v1"
+        and name != DEFAULT_CONTAINER
+    )
+    if name != DEFAULT_CONTAINER and not managed:
+        raise PostgresDependencyError("只接管原 postgres 容器或显式标记的本部署隔离容器")
     docker = shutil.which("docker")
     if not docker:
         raise PostgresDependencyError(
@@ -190,12 +226,21 @@ def ensure_postgres(
             raise
         # This is the original deployment's explicit engine, not a new database
         # provisioned by this CLI. Start Docker Desktop and retry the same ID.
-        if os.name != "nt":
+        if managed or os.name != "nt":
             raise
-        desktop = Path(r"D:\Docker\Docker Desktop.exe")
-        if not desktop.is_file():
+        configured_desktop = os.environ.get("TESTLAB_DOCKER_DESKTOP", "").strip()
+        candidates = [Path(configured_desktop)] if configured_desktop else []
+        if not configured_desktop:
+            program_files = os.environ.get("ProgramFiles") or os.environ.get("PROGRAMFILES")
+            if program_files:
+                candidates.append(
+                    Path(program_files) / "Docker" / "Docker" / "Docker Desktop.exe"
+                )
+        desktop = next((candidate for candidate in candidates if candidate.is_file()), None)
+        if desktop is None:
             raise PostgresDependencyError(
-                f"原 postgres 容器尚未可见且 Docker Desktop 不在 {desktop}；{exc}"
+                "原 postgres 容器尚未可见，且未找到 Docker Desktop；"
+                f"请先手动启动 Docker 后重试；{exc}"
             ) from exc
         subprocess.Popen([str(desktop)], cwd=str(desktop.parent))
         deadline = time.monotonic() + timeout_seconds
@@ -211,7 +256,10 @@ def ensure_postgres(
                     ) from exc
         else:
             raise PostgresDependencyError("Docker Desktop 启动超时")
-    _verify_existing_container(container, target, name)
+    if managed:
+        _verify_managed_container(container, target, name, Path(__file__).resolve().parents[2])
+    else:
+        _verify_existing_container(container, target, name)
     if container.get("status") != "running":
         result = _run_docker(docker, ["start", name])
         if result.returncode != 0:
@@ -220,7 +268,8 @@ def ensure_postgres(
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         if postgres_tcp_ready(target):
-            return target, f"已启动现有容器 {name}，保留原 postgres_data 卷"
+            volume = f"{name.removesuffix('-postgres')}-pgdata" if managed else "postgres_data"
+            return target, f"已启动现有容器 {name}，保留其 {volume} 卷"
         time.sleep(1)
     raise PostgresDependencyError(
         f"PostgreSQL {target} 在 {timeout_seconds:g}s 内未就绪；请查看 docker logs {name}"

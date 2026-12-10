@@ -1,0 +1,71 @@
+# 测试用例模板
+# 复制此文件，修改 cases 为你自己的测试场景
+
+app:
+  package: com.example.app    # 替换为 App 包名
+  name: 示例应用                # 替换为 App 名称
+  launchActivity: .MainActivity # 可选，启动 Activity
+
+device:
+  id: ""                       # 留空自动检测，或填写 emulator-5554
+
+cases:
+  # ===== 冒烟测试 (P0) =====
+  - id: SMOKE-001
+    title: 应用启动并加载首页
+    priority: P0
+    type: smoke
+    tags: [smoke, launch]
+    steps:
+      - action: 启动应用
+      - wait: 首页加载完成，显示主要内容
+        timeoutMs: 15000
+      - assert: 页面正常显示，没有崩溃或错误提示
+
+  # ===== 功能测试示例 =====
+  - id: TC-001
+    title: 示例功能 - Happy Path
+    priority: P1
+    type: functional
+    tags: [feature-x, happy-path]
+    steps:
+      - action: 启动应用并等待首页加载完成
+      - action: 点击"目标入口按钮"
+      - action: 输入必要信息
+      - action: 点击"确认"或"提交"
+      - wait: 操作结果反馈显示
+        timeoutMs: 10000
+      - assert: 页面显示操作成功的提示
+
+  - id: TC-002
+    title: 示例功能 - 异常输入处理
+    priority: P1
+    type: functional
+    tags: [feature-x, negative]
+    steps:
+      - action: 启动应用并进入目标页面
+      - action: 输入无效或错误的数据
+      - action: 点击"确认"
+      - assert: 页面显示错误提示或阻止提交
+
+  - id: TC-003
+    title: 示例功能 - 数据查询
+    priority: P2
+    type: functional
+    tags: [feature-x, query]
+    steps:
+      - action: 进入列表或数据页面
+      - action: 滚动浏览内容
+      - query: 列表中有多少条数据
+        varName: itemCount
+      - assert: 数据条目数量大于 0
+
+  # ===== 回归测试 =====
+  - id: REG-001
+    title: 示例回归 - 核心流程无破坏
+    priority: P1
+    type: regression
+    tags: [regression, core]
+    steps:
+      - action: 执行核心业务流程（登录→浏览→操作→退出）
+      - assert: 整个流程无报错

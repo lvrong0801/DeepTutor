@@ -60,7 +60,7 @@ description: 根据测试计划与结构化用例生成 python+playwright+pytest
 
   @pytest.fixture(scope="session")
   def ent_state(browser, base_url):
-      return cached_login_state(browser, base_url or "http://10.99.135.249:50020",
+      return cached_login_state(browser, base_url,
                                 username=acct["username"], password=acct["password"],
                                 login=TOKEN_FACTORY_LOGIN, probe_url="/workspace")
 

@@ -96,30 +96,30 @@ DEFAULT_FOLDER_NAME = "默认目录"
 
 
 async def ensure_default_user():
-    """确保默认管理员用户存在"""
-    from deeptutor.testlab_backend.security.password import hash_password
+    """Never create or reset a password during ordinary application startup.
+
+    Authenticated deployments create the administrator through migrate_testlab.py.
+    Startup validates that this exact user is an active administrator with a
+    supported bcrypt hash. Existing hashes are never replaced here.
+    """
+    from deeptutor.testlab_backend.config.database import async_session_factory
+    from deeptutor.testlab_backend.security.password import is_bcrypt_hash
 
     async with async_session_factory() as session:
-        result = await session.execute(
-            select(User).where(User.email == settings.default_user_email)
-        )
-        user = result.scalar_one_or_none()
-
-        if not user:
-            user = User(
-                id=UUID(settings.default_user_id),
-                email=settings.default_user_email,
-                username=settings.default_user_name,
-                password_hash=hash_password("123456"),
-                is_active=True,
+        user = await session.get(User, UUID(settings.default_user_id))
+        if user is None and not settings.auth_disabled:
+            raise RuntimeError(
+                "认证已启用但管理员不存在；请先执行显式数据库初始化。"
+                "应用启动不会创建、重置或打印默认口令"
             )
-            session.add(user)
-            await session.commit()
-            print(f"[OK] Created admin user: {settings.default_user_email} / 123456")
-        elif not user.password_hash.startswith("$2"):
-            user.password_hash = hash_password("123456")
-            await session.commit()
-            print("[OK] Updated admin user password to bcrypt hash")
+        if user is not None and not settings.auth_disabled and not user.is_active:
+            raise RuntimeError("默认管理员已停用；请显式恢复，启动不会自动修复")
+        if user is not None and not settings.auth_disabled and (
+            user.role != "admin" or not is_bcrypt_hash(user.password_hash)
+        ):
+            raise RuntimeError("默认管理员角色或密码哈希不符合认证要求；请显式迁移，启动不会自动修复")
+        if settings.auth_disabled and user is not None and not user.is_active:
+            raise RuntimeError("免登使用的默认用户已停用；请显式恢复，不会自动建用户或改密码")
 
 
 async def ensure_default_project_folder():

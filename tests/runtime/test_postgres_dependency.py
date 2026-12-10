@@ -4,6 +4,16 @@ from unittest.mock import Mock
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def forbid_unmocked_processes_and_network(monkeypatch):
+    def reject(*_args, **_kwargs):
+        raise AssertionError("offline dependency test must mock every external operation")
+
+    monkeypatch.setattr(dependency.subprocess, "run", reject)
+    monkeypatch.setattr(dependency.socket, "create_connection", reject)
+    monkeypatch.setenv("TESTLAB_ENV_FILE", "")
+
 from deeptutor.runtime import postgres_dependency as dependency
 
 
@@ -47,7 +57,7 @@ def test_start_verified_existing_container_and_wait(monkeypatch):
     target, message = dependency.ensure_postgres(TARGET, timeout_seconds=1)
 
     assert target == TARGET
-    assert "原 postgres_data 卷" in message
+    assert "postgres_data 卷" in message
     assert docker.call_args.args[1] == ["start", "postgres"]
 
 

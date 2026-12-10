@@ -19,8 +19,19 @@ data/
 /.github/tdd/
 /site/
 .claude
+# TestLab skill definitions are runtime source, not local IDE settings.
+!.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/**/.skills-disabled.json
+.claude/skills/**/.skill-origin.json
+.claude/skills/**/*.env
+# Historical generated browser-test plans and cases are not skill definitions.
+.claude/skills/web_mcp/planner/login-test-plan.md
+.claude/skills/web_mcp/case-designer/test-cases.json
 .agents/
 .workbuddy/
+.workbuddy-temp/
 
 # LaTeX build artifacts
 *.aux
@@ -302,14 +313,5 @@ dmypy.json
 # but not the 300MB+ source. Run scripts/vendor_dsh.ps1 to materialize.
 /vendor/deepseek-harness/
 
-# The two reviewed Web-agent skills are runtime sources, not local notes.
-!.claude/
-.claude/*
-!.claude/skills/
-.claude/skills/*
-!.claude/skills/web_mcp/
-.claude/skills/web_mcp/*
-!.claude/skills/web_mcp/healer/
-!.claude/skills/web_mcp/healer/SKILL.md
-!.claude/skills/web_mcp/generator/
-!.claude/skills/web_mcp/generator/SKILL.md
+# Native agent skill sources are runtime code. Generated skill synchronization,
+# disable-state and private environment files remain excluded by the rules above.

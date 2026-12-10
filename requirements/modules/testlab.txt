@@ -2,3 +2,15 @@
 -r ../core.txt
 playwright==1.64.1
 alembic==1.20.1
+SQLAlchemy[asyncio]>=2.0.35,<3.0.0
+asyncpg>=0.30.0,<1.0.0
+psycopg[binary]>=3.2.0,<4.0.0
+psycopg-pool>=3.2.0,<4.0.0
+redis>=5.0.0,<7.0.0
+APScheduler>=3.10.4,<4.0.0
+motor>=3.6.0,<4.0.0
+langchain>=1.0.0,<2.0.0
+langchain-mcp-adapters>=0.1.7,<1.0.0
+langgraph-api==0.5.23
+langgraph-runtime-inmem>=0.18.0,<0.19.0
+langgraph-checkpoint-postgres>=3.0.2,<3.0.3

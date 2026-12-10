@@ -9,6 +9,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -17,12 +18,12 @@ from deeptutor.testlab_backend.config.quality_eval_settings import (
     QualityEvalSettingsMixin,
 )
 
-# .env 定位:优先 TESTLAB_ENV_FILE 环境变量;默认指向原测试平台项目根的 .env,
-# 保证搬运融合后数据库/MinIO/MongoDB/LLM 等配置与原平台完全一致。
-_DEFAULT_ATPI_ENV = Path(
-    r"D:\A-lvrong\PythonProject\ai-automatic-test-platform\.env"
-)
-_ROOT_ENV = Path(os.environ.get("TESTLAB_ENV_FILE") or _DEFAULT_ATPI_ENV)
+# A checkout owns its configuration. A legacy configuration can still be used
+# deliberately through TESTLAB_ENV_FILE, never as a machine-specific default.
+_ROOT_ENV = Path(
+    os.environ.get("TESTLAB_ENV_FILE")
+    or Path(__file__).resolve().parents[3] / ".env"
+).expanduser().resolve()
 
 
 class Settings(QualityEvalSettingsMixin, BaseSettings):
@@ -50,20 +51,24 @@ class Settings(QualityEvalSettingsMixin, BaseSettings):
     postgres_db: str = "ai_test_platform_db"
 
     @property
-    def postgres_url(self) -> str:
-        """获取 PostgreSQL 连接 URL"""
+    def _postgres_netloc(self) -> str:
+        host = self.postgres_host
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
         return (
-            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
-            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+            f"{quote(self.postgres_user, safe='')}:{quote(self.postgres_password, safe='')}"
+            f"@{host}:{self.postgres_port}"
         )
 
     @property
+    def postgres_url(self) -> str:
+        """Encode credentials as a URI without changing application host values."""
+        return f"postgresql+asyncpg://{self._postgres_netloc}/{quote(self.postgres_db, safe='')}"
+
+    @property
     def postgres_sync_url(self) -> str:
-        """获取 PostgreSQL 同步连接 URL(用于 Alembic)"""
-        return (
-            f"postgresql://{self.postgres_user}:{self.postgres_password}"
-            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
-        )
+        """Encode the same URI using Alembic's synchronous PostgreSQL scheme."""
+        return f"postgresql://{self._postgres_netloc}/{quote(self.postgres_db, safe='')}"
 
     # MongoDB 配置(测试用例版本历史/审计日志)
     mongodb_host: str = "localhost"
@@ -143,7 +148,41 @@ class Settings(QualityEvalSettingsMixin, BaseSettings):
 
     # 本机免登开关:true 时后端认证依赖直接映射默认管理员,前端 middleware 不拦未登录访问
     # (env AUTH_DISABLED 可切回;2026-10-30 用户拍板本机关登录——仅限本机开发,上生产必须改回 False)
-    auth_disabled: bool = True
+    auth_disabled: Optional[bool] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_explicit_auth_switch(cls, values):
+        if not isinstance(values, dict):
+            return values
+        enabled_values = {
+            str(key).casefold(): str(value).strip().casefold()
+            for key, value in values.items()
+            if str(key).casefold() in {"auth_enabled", "deeptutor_auth_enabled"}
+        }
+        if enabled_values:
+            if len(set(enabled_values.values())) > 1:
+                raise ValueError("AUTH_ENABLED 与 DEEPTUTOR_AUTH_ENABLED 不能互相矛盾")
+            enabled = next(iter(enabled_values.values()))
+            if enabled not in {"1", "true", "yes", "on",
+                               "0", "false", "no", "off"}:
+                raise ValueError("AUTH_ENABLED 必须是有效布尔值")
+            disabled_value = "false" if enabled in {"1", "true", "yes", "on"} else "true"
+            explicit_disabled = next(
+                (str(value) for key, value in values.items()
+                 if str(key).casefold() == "auth_disabled"), None,
+            )
+            if (
+                explicit_disabled is not None
+                and str(explicit_disabled).strip().casefold() != disabled_value
+            ):
+                raise ValueError("AUTH_ENABLED 与 AUTH_DISABLED 不能互相矛盾")
+            return {**values, "auth_disabled": disabled_value}
+        return values
+
+    @property
+    def authentication_disabled(self) -> bool:
+        return False if self.auth_disabled is None else self.auth_disabled
 
     # 默认测试用户配置(开发环境使用)
     default_user_id: str = "00000000-0000-0000-0000-000000000001"
@@ -159,7 +198,19 @@ class Settings(QualityEvalSettingsMixin, BaseSettings):
 
     # apitest 框架:平台 REST 门渖地址(对应 env PLATFORM_REST_URL),
     # 执行链路注入给 pytest 子进程读平台数据集
-    platform_rest_url: str = "http://127.0.0.1:8200"
+    platform_rest_url: str = ""
+    langgraph_api_url: str = ""
+    langgraph_api_external_url: str = ""
+
+    @model_validator(mode="after")
+    def _default_service_endpoints(self) -> "Settings":
+        backend_port = os.environ.get("TESTLAB_BACKEND_PORT", "8200").strip() or "8200"
+        langgraph_port = os.environ.get("TESTLAB_LANGGRAPH_PORT", "2026").strip() or "2026"
+        if not self.platform_rest_url:
+            self.platform_rest_url = f"http://127.0.0.1:{backend_port}"
+        if not self.langgraph_api_url:
+            self.langgraph_api_url = self.langgraph_api_external_url or f"http://127.0.0.1:{langgraph_port}"
+        return self
 
     # MinIO 对象存储配置(附件上传,可选)
     minio_endpoint: str = "localhost:9000"

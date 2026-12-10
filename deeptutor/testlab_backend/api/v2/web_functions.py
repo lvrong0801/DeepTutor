@@ -454,8 +454,9 @@ async def generate_tests_for_sub_function(
     if not sub_fn:
         return SuccessResponse(data={"error": "子功能不存在或不属于本项目"}, message="子功能不存在")
 
-    # ---- LangGraph :2026 调用 ----
-    base = "http://127.0.0.1:2026"
+    # ---- Current deployment's LangGraph API ----
+    from deeptutor.testlab_backend.config.settings import settings
+    base = settings.langgraph_api_url
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     # RBAC Phase-C: 把当前请求的 bearer/cookie token 透传到 langgraph_api。
