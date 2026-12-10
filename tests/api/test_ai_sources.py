@@ -56,7 +56,8 @@ def test_pdf_parse_uses_existing_vision_extractor_without_guessing_a_project(mon
         files={"file": ("guide.pdf", b"synthetic-pdf", "application/pdf")},
     )
     assert response.status_code == 200
-    parse.assert_awaited_once_with("guide.pdf", b"synthetic-pdf", pdf_mode="vision")
+    # PDF 默认 auto:有文本层走结构化抽取,扫描页自动回退视觉识别
+    parse.assert_awaited_once_with("guide.pdf", b"synthetic-pdf", pdf_mode="auto")
 
 
 def test_input_failures_are_bounded_and_exposed_without_content_leaks(monkeypatch):

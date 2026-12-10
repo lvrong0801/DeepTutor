@@ -55,6 +55,13 @@ WEB_RUN_TIMEOUT = 300
 # 执行中仍存活的登记 worker 可生成报告，不因(run status=running)被误判为孤儿。
 _LOCAL_OWNER = f"{os.environ.get('TESTLAB_SUPERVISED_WORKER') or 'local'}:{os.getpid()}"
 
+import psutil
+
+try:
+    _OWNER_STARTED_AT: float | None = psutil.Process(os.getpid()).create_time()
+except psutil.Error:
+    _OWNER_STARTED_AT = None
+
 _CASE_DETAIL_MSG_LIMIT = 2000
 _PYTEST_OUTPUT_TAIL_BYTES = 16_000
 
@@ -228,8 +235,17 @@ def _terminate_pytest(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=1)
 
 
-def _owner_is_alive(owner: str | None) -> bool | None:
-    """仅核对本机记录的执行所有者；无法确认身份时不得回收。"""
+def _owner_started_at(value: Any) -> float | None:
+    """Normalize the persisted process epoch; legacy/malformed values fail closed."""
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
+def _owner_is_alive(owner: str | None, *, started_at: float | None = None) -> bool | None:
+    """Return True/False only when the persisted process identity is proven."""
     if not owner:
         return None
     try:
@@ -237,7 +253,7 @@ def _owner_is_alive(owner: str | None) -> bool | None:
         pid = int(raw_pid)
     except (ValueError, AttributeError):
         return None
-    if not worker or pid <= 0:
+    if pid <= 0 or worker not in {"local", "langgraph_worker_1", "langgraph_worker_2"}:
         return None
     import re
     import psutil
@@ -246,23 +262,34 @@ def _owner_is_alive(owner: str | None) -> bool | None:
         process = psutil.Process(pid)
         if not process.is_running() or process.status() == psutil.STATUS_ZOMBIE:
             return False
+        started_at = _owner_started_at(started_at)
+        if started_at is not None:
+            # This field has always been an epoch, not ISO text. A reused PID
+            # cannot inherit the old owner's identity. A missing/invalid legacy
+            # timestamp cannot disprove identity, so retain that run instead.
+            if abs(process.create_time() - started_at) > 0.001:
+                return False
         if worker == "local":
             return True
-        if worker not in {"langgraph_worker_1", "langgraph_worker_2"}:
-            return False
         command = " ".join(process.cmdline())
         port = 2026 + int(worker.rsplit("_", 1)[1])
         return ("start_langgraph_worker.py" in command
                 and re.search(rf"(?<!\d){port}(?!\d)", command) is not None)
-    except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError):
+    except psutil.NoSuchProcess:
+        # A vanished PID proves this particular owner is gone. AccessDenied is
+        # deliberately handled separately: lack of permission proves nothing.
+        return False
+    except (psutil.AccessDenied, ValueError):
         return None
 
 
 def recovery_reason(run: WebTestRun) -> str | None:
     """只有可证明原所有者已失效才登记失败；身份不明或超时均不猜。"""
-    owner = (run.execution_config or {}).get("owner")
-    if _owner_is_alive(owner) is False:
-        return "原执行 worker 已退出；请保留产物并核对日志后手动重跑，未自动生成用例统计。"
+    config = run.execution_config or {}
+    owner = config.get("owner")
+    started_at = _owner_started_at(config.get("owner_started_at"))
+    if _owner_is_alive(owner, started_at=started_at) is False:
+        return "原执行 worker 已退出或进程身份已被复用；请保留产物并核对日志后手动重跑，未自动生成用例统计。"
     return None
 
 
@@ -313,6 +340,15 @@ def _settle_posix_process(process: subprocess.Popen[bytes], *, force: bool) -> N
         raise RuntimeError("pytest 进程树回收失败") from error
 
 
+def _pytest_lifecycle(temp_dir: Path, event: str, **fields: Any) -> None:
+    """Retain non-secret launch facts even when the child writes no stdout/stderr."""
+    with (temp_dir / "pytest-runner.jsonl").open("a", encoding="utf-8") as evidence:
+        evidence.write(json.dumps({
+            "event": event, "recorded_at": datetime.now(timezone.utc).isoformat(), **fields,
+        }, ensure_ascii=False) + "\n")
+        evidence.flush()
+
+
 def _run_pytest_process(
     cmd: list[str], *, cwd: Path, env: dict[str, str], temp_dir: Path, timeout: int,
     cancel: threading.Event,
@@ -325,6 +361,18 @@ def _run_pytest_process(
     assigned = False
     force_cleanup = True
     started = time.monotonic()
+    control_env = {
+        key: env.get(key) for key in (
+            "PYTHONPATH", "DEEPTUTOR_SOURCE_ROOT", "PYTHONHOME", "PYTHONSAFEPATH",
+            "PYTEST_ADDOPTS", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONUNBUFFERED",
+            "TEMP", "TMP", "TMPDIR",
+        )
+    }
+    _pytest_lifecycle(
+        temp_dir, "launch", command=cmd, cwd=str(cwd), control_env=control_env,
+        parent_pid=os.getpid(), parent_executable=sys.executable,
+        creation_options=_pytest_process_options(),
+    )
     with (temp_dir / "pytest-output.log").open("xb") as log:
         try:
             if job is not None:
@@ -333,9 +381,11 @@ def _run_pytest_process(
                 cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=subprocess.STDOUT, **_pytest_process_options(),
             )
+            _pytest_lifecycle(temp_dir, "spawned", pid=process.pid)
             if job is not None:
                 job.assign_and_resume(int(process._handle), process.pid)
                 assigned = True
+                _pytest_lifecycle(temp_dir, "assigned_and_resumed", pid=process.pid)
             if cancel.is_set():
                 raise asyncio.CancelledError
             while True:
@@ -348,16 +398,30 @@ def _run_pytest_process(
                     returncode = process.poll()
                 if returncode is not None:
                     force_cleanup = False
+                    log.flush()
+                    _pytest_lifecycle(
+                        temp_dir, "process_exit", pid=process.pid, returncode=returncode,
+                        elapsed_ms=int((time.monotonic() - started) * 1000),
+                        pytest_output_bytes=(temp_dir / "pytest-output.log").stat().st_size,
+                    )
                     return returncode, False
                 if cancel.is_set():
                     raise asyncio.CancelledError
                 if time.monotonic() - started >= timeout:
+                    _pytest_lifecycle(temp_dir, "timeout_requested", pid=process.pid, timeout=timeout)
                     (job or process).terminate()
                     process.wait(timeout=10)
                     force_cleanup = False
                     return None, True
                 if job is None:
                     time.sleep(0.1)
+        except BaseException as exc:
+            # Preserve only process-bound diagnostics, never dump credentials or full env.
+            _pytest_lifecycle(
+                temp_dir, "runner_error", pid=process.pid if process else None,
+                error_type=type(exc).__name__, error_message=str(exc)[:2000],
+            )
+            raise
         finally:
             if job is not None:
                 job.settle(process, assigned, terminate=force_cleanup)
@@ -400,6 +464,16 @@ FAILURE_SUGGESTIONS = {
     "timeout": f"执行超时({WEB_RUN_TIMEOUT}s):页面加载慢或脚本内死等;看输出判断,脚本等待策略问题可修复复跑,站点响应慢如实报告",
     "unknown": "未分类失败:阅读 error_message 后自行判断,无法判断就如实报告用户",
 }
+
+
+def _pytest_failure_message(output_text: str, returncode: int | None) -> str | None:
+    """Never turn an abnormal, output-free process exit into an empty diagnosis."""
+    if returncode == 0:
+        return None
+    return output_text or (
+        f"pytest 以退出码 {returncode!r} 退出，未产生标准输出或标准错误，"
+        "未生成可验收结果；请查看同目录 pytest-runner.jsonl 中的启动与退出证据。"
+    )
 
 
 def _classify_failure(output_text: str, stats: dict[str, Any], timed_out: bool, returncode: int) -> str | None:
@@ -900,7 +974,7 @@ async def _execute_pytest(
         "error_message": (
             f"执行超时({timeout}s)\n{output_text}"
             if timed_out
-            else (output_text if returncode != 0 else None)
+            else _pytest_failure_message(output_text, returncode)
         ),
         "failure_category": category,
         "suggestion": FAILURE_SUGGESTIONS.get(category) if category else None,
@@ -913,7 +987,7 @@ async def _execute_pytest(
 
 
 async def recover_web_runs(session=None, *, now=None) -> dict[str, int]:
-    """启动时仅回收孤立 Web 运行；已有 JUnit 只登记产物，不补造执行统计。"""
+    """扫描并回收孤立 Web 运行；已有 JUnit 只登记产物，不补造执行统计。"""
     from sqlalchemy import select
 
     created_session = session is None
@@ -946,6 +1020,20 @@ async def recover_web_runs(session=None, *, now=None) -> dict[str, int]:
                     config["recovery_evidence"] = {"complete_junit": True, **stats}
             run.status = "failed"
             run.error_message = f"执行链恢复：{reason}"
+            from deeptutor.testlab_backend.services.test_execution_aggregation import (
+                _terminal_web_progress,
+            )
+
+            previous_steps = list((config.get("progress") or {}).get("completed_steps") or [])
+            recovered_at = now or datetime.now(timezone.utc)
+            if recovered_at.tzinfo is None:
+                recovered_at = recovered_at.replace(tzinfo=timezone.utc)
+            config["recovered_at"] = recovered_at.isoformat()
+            config["progress"] = _terminal_web_progress(
+                run,
+                completed_steps=[*previous_steps, "执行链恢复已登记，未生成用例统计"],
+                next_step="保留现有产物，核对日志后重新提交一次运行",
+            )
             run.execution_config = config
             session.add(run)
             recovered += 1
@@ -1005,6 +1093,7 @@ async def execute_web_suite_impl(
             "headless": bool(cfg.get("headless", True)),
             "timeout": int(cfg.get("timeout", WEB_RUN_TIMEOUT)),
             "owner": _LOCAL_OWNER,
+            "owner_started_at": _OWNER_STARTED_AT,
             "execution_started": False,
             **selection,
         },
@@ -1052,6 +1141,7 @@ async def execute_web_suite_impl(
         "headless": bool(cfg.get("headless", True)),
         "timeout": int(cfg.get("timeout", WEB_RUN_TIMEOUT)),
         "owner": _LOCAL_OWNER,
+        "owner_started_at": _OWNER_STARTED_AT,
         "execution_started": True,
         **selection,
         **({"failure_category": executed["failure_category"]} if executed["failure_category"] else {}),

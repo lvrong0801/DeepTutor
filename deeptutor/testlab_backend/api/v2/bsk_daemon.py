@@ -116,6 +116,12 @@ def _inherited_ipc_denied(out: subprocess.CompletedProcess, payload: dict) -> bo
 
 def _status_reports_missing_daemon(out: subprocess.CompletedProcess, payload: dict) -> bool:
     """Distinguish an explicit daemon-missing reply from an unreadable status."""
+    # `bsk status` wraps pipe ACL failures in "ensure daemon is running: ...",
+    # but that prefix is not proof the daemon is down. A restricted token can
+    # always fail to open the private named pipe even while the daemon serves
+    # 52800. Never relay that as a missing/inconsistent daemon diagnosis.
+    if _inherited_ipc_denied(out, payload):
+        return False
     error = payload.get("status_error")
     message = str(error.get("message") or "") if isinstance(error, dict) else ""
     return out.returncode != 0 and message.strip().casefold().startswith("ensure daemon is running")

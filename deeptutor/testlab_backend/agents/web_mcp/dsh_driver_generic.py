@@ -39,6 +39,9 @@ from deeptutor.testlab_backend.agents.web_mcp.dsh_executor import (
     save_dsh_session,
     skill_manifest_sha256,
 )
+from deeptutor.testlab_backend.agents.web_mcp.llm_override import (
+    resolve_model_selection_override,
+)
 from deeptutor.testlab_backend.agents.web_mcp.dsh_assets import (
     DshAgentAssets,
     DshRunControl,
@@ -362,11 +365,9 @@ def _run_context(
     candidate = merged.get("api_execution_candidate")
     if isinstance(candidate, dict):
         context["api_execution_candidate"] = candidate
-    override = {
-        key: str(merged[key]).strip()
-        for key in ("llm_model", "llm_api_base", "llm_api_key") if merged.get(key)
-    }
-    return context, override if len(override) == 3 else {}
+    # 对话里选中的模型只以 profile/model 两个 id 到达服务端；网关与密钥在这里解析，
+    # 凭据永远不下发浏览器（llm_override 缺参时明确报错，不静默退回默认模型）。
+    return context, resolve_model_selection_override(merged)
 
 
 # ===================================================================== helpers

@@ -33,7 +33,7 @@ from deeptutor.testlab_backend.config import settings
 from deeptutor.testlab_backend.config.database import async_session_factory
 from deeptutor.testlab_backend.models.attachment import Attachment, AttachmentEntityType
 from deeptutor.testlab_backend.models.web_function import WebSubFunction
-from deeptutor.testlab_backend.models.web_test import WebTest
+from deeptutor.testlab_backend.models.web_test import WebTest, WebTestRun
 from deeptutor.testlab_backend.config.minio_client import MinIOClient
 
 
@@ -170,9 +170,10 @@ async def run_webtest_suite(
     """
     执行 python 套件(playwright-cli 语义):workspace/webtest 下的 pytest 脚本。
 
-    用于执行 save_web_test_script(python)沉淀的用例库套件;运行记录自动登记到
-    「Web 测试 → 测试报告」,allure 结果同时产出。存量 typescript 脚本请继续用
-    execute_web_script。
+    用于执行 save_web_test_script(python)沉淀的用例库套件。提交后立即返回 run_id，
+    实际 pytest 由独立后台任务执行，不随 AI 请求取消；运行记录自动登记到
+    「Web 测试 → 测试报告」。必须用 get_test_execution_status(run_id) 查询进度和
+    真实终态，不能把成功提交当成测试通过。存量 typescript 脚本请继续用 execute_web_script。
 
     Args:
         web_test_id: 用例库 Web 测试 ID(save_web_test_script 返回的 web_test_id)
@@ -188,8 +189,8 @@ async def run_webtest_suite(
                  绝不自动退回完整套件。参数化时运行该函数经收集的全部参数行，不选择第一条。
 
     Returns:
-        dict: 运行标识、通过/失败计数、报告路径、输出尾部，以及
-              selection_mode/selected_cases/resolved_cases 选择与实际收集节点证据
+        dict: run_id、identifier、status=running 和查询指引；通过/失败计数须在
+              get_test_execution_status 返回终态后读取，不得根据提交成功推断通过。
     """
     from deeptutor.testlab_backend.models.project import Project
     from deeptutor.testlab_backend.services.web_case_runner import normalize_case_name
@@ -231,9 +232,59 @@ async def run_webtest_suite(
                 return {"success": False, "error": str(exc)}
         if timeout is not None:
             cfg["timeout"] = max(60, min(1800, int(timeout)))
-        result = await web_case_runner.execute_web_suite(
-            session, project, web_test, execution_config=cfg,
+        if case_name is not None:
+            script_abs = web_case_runner.resolve_script(web_test.script_path)
+            if not script_abs:
+                return {
+                    "success": False, "execution_started": False,
+                    "error": f"套件脚本不存在: {web_test.script_path}", "cases_fabricated": False,
+                }
+            try:
+                cfg["selection"] = await web_case_runner._resolve_selection(script_abs, cfg)
+            except ValueError as exc:
+                return {
+                    "success": False, "execution_started": False,
+                    "error": str(exc), "selection_mode": "single_case",
+                    "selected_cases": [case_name], "cases_fabricated": False,
+                }
+        from deeptutor.testlab_backend.services.test_execution_aggregation import (
+            execute_web_suites, web_run_status,
         )
+        try:
+            result = await execute_web_suites(
+                session, project, [web_test], execution_config=cfg,
+            )
+        except ValueError as exc:
+            return {
+                "success": False, "execution_started": False, "error": str(exc),
+                "cases_fabricated": False,
+            }
+        initial_status = None
+        if result.get("status") == "running":
+            persisted = await session.get(WebTestRun, UUID(result["run_id"]))
+            if persisted is not None:
+                initial_status = web_run_status(persisted)
+
+    if result.get("status") == "running":
+        # _create_run() owns its task and private DB sessions. Returning here does
+        # not cancel that task when the model turn or this MCP request finishes.
+        selected = (project.identifier, web_test.name)
+        return {
+            **(initial_status or {
+                "success": None, "execution_id": result["run_id"],
+                "run_id": result["run_id"], "identifier": result["identifier"],
+                "status": "running", "execution_started": True,
+                "current_step": web_test.name,
+            }),
+            "web_test_id": str(web_test.id),
+            "project_identifier": selected[0], "scenario_name": selected[1],
+            "execution_started": True,
+            "next_step": (
+                f"调用 get_test_execution_status(execution_id={result['run_id']!r}, wait_seconds=20) "
+                "读取真实进度；不要重复提交套件。状态为 running 时如实报告当前步骤，"
+                "终态后读取 passed/failed/error_message，再决定修复或验收。"
+            ),
+        }
 
     if result.get("status") == "error":
         return {
@@ -837,21 +888,36 @@ async def midscene_web_drive(
 
 
 @tool
-async def get_test_execution_status(
-    execution_id: str
-) -> str:
-    """
-    获取测试执行状态（占位符，未来可扩展为异步执行查询）
+async def get_test_execution_status(execution_id: str, wait_seconds: int = 0) -> dict:
+    """读取 WebTestRun 的真实执行阶段和正式结果，不伪造进度或通过数。
 
     Args:
-        execution_id: 执行 ID
-
-    Returns:
-        JSON 格式的执行状态
+        execution_id: run_webtest_suite 返回的 run_id（不是套件 ID 或 WTR 编号）。
+        wait_seconds: 本次最多等待 0–30 秒；终态立即返回，运行中不会重复发起执行。
     """
-    return json.dumps({
-        "success": True,
-        "execution_id": execution_id,
-        "status": "completed",
-        "message": "当前版本仅支持同步执行，不支持异步状态查询"
-    }, ensure_ascii=False, indent=2)
+    import asyncio
+
+    from deeptutor.testlab_backend.services.test_execution_aggregation import web_run_status
+
+    try:
+        run_id = UUID(execution_id)
+    except (ValueError, AttributeError):
+        return {"success": False, "error": "execution_id 必须是 run_webtest_suite 返回的 UUID"}
+    if not isinstance(wait_seconds, int) or isinstance(wait_seconds, bool) or not 0 <= wait_seconds <= 30:
+        return {"success": False, "error": "wait_seconds 必须是 0–30 的整数"}
+
+    deadline = asyncio.get_running_loop().time() + wait_seconds
+    async with async_session_factory() as session:
+        while True:
+            run = await session.get(WebTestRun, run_id)
+            if run is None:
+                return {"success": False, "execution_id": execution_id, "error": "Web 运行不存在"}
+            from deeptutor.testlab_backend.services.web_case_runner import recover_web_runs
+            recovered = await recover_web_runs(session)
+            if recovered["recovered"]:
+                await session.commit()
+            await session.refresh(run)
+            payload = web_run_status(run)
+            if payload["status"] != "running" or asyncio.get_running_loop().time() >= deadline:
+                return payload
+            await asyncio.sleep(min(1.0, max(0.0, deadline - asyncio.get_running_loop().time())))

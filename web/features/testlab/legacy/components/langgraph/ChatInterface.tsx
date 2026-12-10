@@ -20,6 +20,7 @@ import {
   FileIcon,
   Plus,
   Loader2,
+  RefreshCw,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -39,6 +40,7 @@ import { FilesPopover } from "@/features/testlab/legacy/components/langgraph/Tas
 import { parseAssistantSourceFile, SOURCE_FILE_ACCEPT } from "@/features/testlab/legacy/lib/api/testcase-gen";
 import { useAutoSizedTextarea } from "@/lib/use-auto-sized-textarea";
 import { DshAttachmentRail, type ComposerAttachmentItem } from "@/components/chat/home/DshAttachmentRail";
+import ModelSelector from "@/components/chat/home/ModelSelector";
 import { buildAssistantSourcesMessage, readyToSendAttachments } from "@/features/testlab/legacy/lib/composer-attachments";
 
 const COMPOSER_HEIGHT_KEY = "ai-chat:composer-height";
@@ -120,7 +122,17 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
     stopStream,
     resumeInterrupt,
     runError,
+    runRecovery,
+    reconnectRun,
+    autoContinueLimitReached,
     newChat,
+    // 默认值兜底：宿主（含测试替身）未提供模型选择器状态时，输入区照常可用。
+    llmSelection = null,
+    setLLMSelection = () => {},
+    llmOptions = [],
+    llmActiveDefault = null,
+    llmOptionsLoading = false,
+    llmOptionsError = false,
   } = useChatContext();
 
   // 保持 sendMessage 的最新引用
@@ -128,10 +140,11 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
     sendMessageRef.current = sendMessage;
   }, [sendMessage]);
 
-  const submitDisabled = isLoading || !assistant;
+  const runMayBeActive = runRecovery?.blocking ?? false;
+  const submitDisabled = isLoading || runMayBeActive || !assistant;
 
   const handlePickFiles = useCallback((files: File[]) => {
-    if (uploadBusy || isLoading || !assistant?.graph_id) return;
+    if (uploadBusy || isLoading || runMayBeActive || !assistant?.graph_id) return;
     for (const file of files) {
       const id = crypto.randomUUID();
       const image = file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name);
@@ -153,7 +166,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
       });
     }
     if (fileInputRef.current) fileInputRef.current.value = "";
-  }, [assistant, uploadProjectId, uploadBusy, isLoading]);
+  }, [assistant, uploadProjectId, uploadBusy, isLoading, runMayBeActive]);
 
   const removeAttachment = useCallback((id: string) => {
     const preview = previewsRef.current[id];
@@ -204,6 +217,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
       initialPrompt &&
       !isLoading &&
       !isThreadLoading &&
+      !runMayBeActive &&
       assistant &&
       messages.length === 0 &&
       !initialPromptSentRef.current
@@ -212,7 +226,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
       initialPromptSentRef.current = true;
       sendMessageRef.current?.(initialPrompt);
     }
-  }, [initialPrompt, isLoading, isThreadLoading, assistant, messages.length]);
+  }, [initialPrompt, isLoading, isThreadLoading, assistant, messages.length, runMayBeActive]);
 
   // 缓存 message UI 映射，避免每次渲染都 O(n*m) filter
   const messageUiMap = useMemo(() => {
@@ -429,6 +443,75 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
                   />
                 );
               })}
+              {runRecovery && (
+                <section
+                  role={runRecovery.kind === "failed" || runRecovery.kind === "unknown" ? "alert" : "status"}
+                  aria-live={runRecovery.kind === "checking" ? "off" : "polite"}
+                  data-run-id={runRecovery.runId}
+                  data-run-status={runRecovery.runStatus ?? "unknown"}
+                  className={cn(
+                    "mt-4 rounded-lg border px-4 py-3 text-sm",
+                    runRecovery.kind === "failed"
+                      ? "border-destructive/40 bg-destructive/10"
+                      : "border-warning/40 bg-warning/10",
+                  )}
+                >
+                  <div className="flex items-start gap-2">
+                    {runRecovery.kind === "checking" || runRecovery.kind === "reconnecting"
+                      ? <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                      : <CircleAlert className={cn("mt-0.5 h-4 w-4 shrink-0", runRecovery.kind === "failed" && "text-destructive")} aria-hidden="true" />}
+                    <div className="min-w-0 flex-1">
+                      <h3 className={cn("font-medium", runRecovery.kind === "failed" && "text-destructive")}>
+                        {runRecovery.title}
+                      </h3>
+                      <p className="mt-1 whitespace-pre-wrap break-words text-muted-foreground">
+                        {runRecovery.detail}
+                      </p>
+                      {runRecovery.lastProgress && (
+                        <p className="mt-2 rounded-md bg-background/70 px-2.5 py-2 text-xs text-foreground" data-testid="last-run-progress">
+                          <span className="font-medium">最后已知进度：</span>{runRecovery.lastProgress}
+                        </p>
+                      )}
+                      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        <span>后台状态：{runRecovery.runStatus ?? "未知（未确认）"}</span>
+                        <span className="break-all">原任务：{runRecovery.runId}</span>
+                      </div>
+                      {runRecovery.canReconnect && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={reconnectRun}
+                          className="mt-3"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          核对并重连原任务
+                        </Button>
+                      )}
+                      {runRecovery.kind === "failed" && (
+                        <button
+                          type="button"
+                          onClick={newChat}
+                          className="ml-2 mt-3 rounded-md border border-destructive/40 bg-background px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10"
+                        >
+                          开新对话
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </section>
+              )}
+              {autoContinueLimitReached && (
+                <div role="alert" className="mt-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+                  <div className="flex items-center gap-2 font-medium">
+                    <CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    自动续跑已达 10 次安全上限，现已停止提交
+                  </div>
+                  <p className="mt-2 text-muted-foreground">
+                    最后一条进度以上步骤为准。请核对是否任务过大或出现重复执行，确认后再自行输入“继续”；系统不会自动重放或无限续跑你的任务。
+                  </p>
+                </div>
+              )}
               {runError && (
                 <div className="mt-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
                   <div className="flex items-center gap-2 font-medium text-destructive">
@@ -683,14 +766,14 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
                 const item = attachments.find(candidate => candidate.id === id);
                 if (item) handlePickFiles([item.file]);
               }}
-              disabled={isLoading || uploadBusy}
+              disabled={isLoading || runMayBeActive || uploadBusy}
             />
             <textarea
               ref={textareaRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={isLoading ? "运行中..." : "发消息，或上传图片、文档"}
+              placeholder={isLoading ? "运行中..." : runMayBeActive ? "原任务可能仍在执行，请先核对并重连，避免重复提交" : "发消息，或上传图片、文档"}
               title="拖动右下角调整输入框高度；超出高度的内容可滚动查看"
               aria-label="发送给AI助手的消息"
               style={{ minHeight: COMPOSER_MIN_HEIGHT, maxHeight: "65vh" }}
@@ -714,7 +797,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
                   size="sm"
                   title="添加图片或文档（单个不超过20MB）"
                   aria-label="添加图片或文档"
-                  disabled={isLoading || uploadBusy}
+                  disabled={isLoading || runMayBeActive || uploadBusy}
                   onClick={() => fileInputRef.current?.click()}
                   className="h-8 w-8 rounded-full border border-[var(--border)] p-0"
                 >
@@ -725,6 +808,18 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant, initia
                 <span className="hidden min-w-0 truncate text-[12px] text-muted-foreground sm:block" title={assistant?.name || "AI助手"}>
                   {assistant?.name || "AI助手"}
                 </span>
+                {/* 右下角模型选择：候选项就是「管理工作区 → 语言模型」里配好的模型，
+                    选中后随本轮消息下发给后端，由后端解析网关与密钥。 */}
+                <ModelSelector
+                  options={llmOptions}
+                  activeDefault={llmActiveDefault}
+                  value={llmSelection}
+                  loading={llmOptionsLoading}
+                  error={llmOptionsError}
+                  placement="top"
+                  pinned
+                  onChange={setLLMSelection}
+                />
                 <Button
                   type={isLoading ? "button" : "submit"}
                   variant={isLoading ? "destructive" : "default"}

@@ -128,6 +128,31 @@ async def test_confirmed_listener_and_missing_status_are_unknown_not_down():
 
 
 @pytest.mark.asyncio
+async def test_pipe_access_denied_with_confirmed_listener_is_not_daemon_down():
+    """bsk wraps ACL failures in 'ensure daemon is running'; that is not a DOWN verdict."""
+    denied = _completed({
+        "status_error": {
+            "returncode": 2,
+            "message": (
+                "ensure daemon is running: connect to existing daemon: connect IPC named pipe "
+                "\\\\.\\pipe\\bsk-daemon-3f789ab35f48e73b: access denied. "
+                "The current account or access token lacks permission to open the daemon's pipe. (os error 5)"
+            ),
+        },
+    }, 2)
+    with patch.object(
+        bsk_daemon, "_daemon_listening", return_value=bsk_daemon.DaemonListeningResult(pid=9584),
+    ), patch.object(bsk_daemon, "_run_daemon_script", return_value=denied):
+        status = await bsk_daemon.read_browserskill_status()
+
+    assert status.alive and not status.ready and not status.browsers
+    assert "状态不一致" not in status.message and "未运行" not in status.message
+    assert "状态读取失败" in status.message and "access denied" in status.status_error
+    assert status.stdout.startswith("daemon: UP pid=9584")
+    assert "52800 listen" in status.stdout
+
+
+@pytest.mark.asyncio
 async def test_unconfirmed_listener_and_unreadable_status_remain_unknown():
     denied = _completed({
         "status_error": {"returncode": 2, "message": "IPC named pipe: access denied (os error 5)"},

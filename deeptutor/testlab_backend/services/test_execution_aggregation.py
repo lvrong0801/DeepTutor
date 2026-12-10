@@ -138,6 +138,25 @@ def _junit(project_identifier: str, identifier: str, items: list[dict], kind: st
     return f"allure-reports/{project_identifier}/{identifier}/junit.xml"
 
 
+def _terminal_web_progress(
+    run: WebTestRun, *, completed_steps: list[str] | None = None, next_step: str | None = None,
+) -> dict[str, Any]:
+    """Keep completed evidence, but never leave a terminal run's phase/current step running."""
+    config = dict(run.execution_config or {})
+    previous = config.get("progress") or {}
+    return {
+        **previous,
+        "phase": run.status,
+        "completed_steps": (
+            completed_steps if completed_steps is not None
+            else list(previous.get("completed_steps") or ["运行已结案并写入数据库"])
+        ),
+        "current_step": None,
+        "blocking_issue": run.error_message,
+        "next_step": next_step or "读取阻塞原因和实际失败项，修复后重新验收；禁止重复提交同一运行",
+    }
+
+
 async def _finalise(run_id: UUID, factory, project_id: UUID, kind: str, items: list[dict], started) -> None:
     from deeptutor.testlab_backend.services.allure_report import generate_single_file_report
 
@@ -148,6 +167,19 @@ async def _finalise(run_id: UUID, factory, project_id: UUID, kind: str, items: l
         if not run or not project:
             return
         config = dict(run.execution_config or {})
+        if kind == "webtest":
+            config["progress"] = {
+                "phase": "reporting",
+                "completed_steps": ["后台 pytest 执行已结束，正在汇总真实结果"],
+                "current_step": "生成公开报告并保存逐用例结果",
+                "blocking_issue": None,
+            }
+            run.execution_config = config
+            session.add(run)
+            await session.commit()
+            # Detach later report/result mutations from the ORM-held checkpoint;
+            # otherwise the final assignment can compare equal and emit no UPDATE.
+            config = deepcopy(config)
         executions = [execution for group in items for execution in group.get("executions", [group])]
         if kind != "apitest" or any(x.get("_junit_abs") for x in executions):
             junit = await asyncio.to_thread(_junit, project.identifier, run.identifier, deepcopy(executions), kind)
@@ -162,16 +194,20 @@ async def _finalise(run_id: UUID, factory, project_id: UUID, kind: str, items: l
             generate_single_file_report, project.identifier, run.identifier, kind,
             result_run_identifiers=children,
         ) if children else None
+        # _junit_abs 是仅供 _junit() 消费的绝对路径 Path 对象（positioned at item
+        # top level for webtest, nested under executions for apitest）；必须在
+        # deepcopy(items) 落盘 execution_config 之前从每一个层级弹掉，
+        # 否则 JSONB UPDATE 直接 TypeError: WindowsPath is not JSON serializable。
+        for index, item in enumerate(items):
+            item["scenario_index"] = index
+            item.pop("_junit_abs", None)
+            for execution in item.get("executions", []):
+                execution.pop("_junit_abs", None)
         config.update({
             "scenarios": deepcopy(items),
             "cases": [case for x in items for case in x.get("cases", [])],
         })
-        for index, item in enumerate(items):
-            item["scenario_index"] = index
-            for execution in item.get("executions", []):
-                execution.pop("_junit_abs", None)
         stats = _round_stats(_stats(items), started)
-        run.execution_config = config
         run.total_tests, run.passed_tests = stats["total"], stats["passed"]
         run.failed_tests, run.skipped_tests = stats["failed"], stats["skipped"]
         run.duration_ms = stats["duration_ms"]
@@ -179,8 +215,66 @@ async def _finalise(run_id: UUID, factory, project_id: UUID, kind: str, items: l
         run.status = ("failed" if not items or any(x["status"] in ("failed", "error") for x in items)
                       else "completed")
         run.error_message = "\n".join(x["error_message"] for x in items if x.get("error_message")) or None
+        if kind == "webtest":
+            config["progress"] = _terminal_web_progress(
+                run,
+                completed_steps=["pytest 执行已结束", "公开报告与运行结果已完成收尾"],
+                next_step=(
+                    "读取真实报告，修复失败用例后重新验收"
+                    if run.status != "completed" else "本运行已完成，按实际计数报告验收结果"
+                ),
+            )
+        run.execution_config = config
         session.add(run)
         await session.commit()
+
+
+def web_run_status(run: WebTestRun) -> dict[str, Any]:
+    """Expose persisted execution evidence; submission and passing are distinct."""
+    config = dict(run.execution_config or {})
+    terminal = run.status in {"completed", "failed", "cancelled", "error"}
+    progress = dict(config.get("progress") or {})
+    if terminal:
+        progress.update(_terminal_web_progress(run, next_step=progress.get("next_step")))
+    else:
+        progress.setdefault("phase", "executing")
+        progress.setdefault("completed_steps", ["已登记独立后台运行"] if config.get("execution_started") else [])
+        progress.setdefault("current_step", config.get("batch_name") or run.identifier)
+        progress.setdefault("blocking_issue", run.error_message)
+    scenarios = [{
+        "web_test_id": item.get("web_test_id"),
+        "name": item.get("scenario_name") or item.get("name"),
+        "status": item.get("status") or (run.status if terminal else "pending"),
+        "total": item.get("total"),
+        "passed": item.get("passed"),
+        "failed": item.get("failed"),
+        "skipped": item.get("skipped"),
+        "error_message": item.get("error_message"),
+    } for item in config.get("scenarios") or config.get("selected_scenarios") or []]
+    next_step = progress.get("next_step")
+    if not next_step:
+        next_step = (
+            "读取阻塞原因和实际失败项，修复后重新验收；禁止重复提交同一运行"
+            if terminal else "继续查询本 run_id，或先处理其他不依赖本结果的用例；不要重复提交"
+        )
+    return {
+        "success": run.status == "completed" if terminal else None,
+        "execution_id": str(run.id), "run_id": str(run.id), "identifier": run.identifier,
+        "status": run.status, "web_test_id": str(run.web_test_id) if run.web_test_id else None,
+        "scenario_name": config.get("batch_name"),
+        "execution_started": bool(config.get("execution_started")),
+        "progress": progress,
+        "completed_steps": progress.get("completed_steps") or [],
+        "current_step": progress.get("current_step"),
+        "blocking_issue": progress.get("blocking_issue") or run.error_message,
+        "error_message": run.error_message,
+        "total": run.total_tests, "passed": run.passed_tests,
+        "failed": run.failed_tests, "skipped": run.skipped_tests,
+        "duration_ms": run.duration_ms, "report_path": run.report_path,
+        "junit_path": config.get("junit_path"), "scenarios": scenarios,
+        "selection": config.get("selection"),
+        "next_step": next_step,
+    }
 
 
 async def _execute_web(run: WebTestRun, project_id: UUID, project_identifier: str,
@@ -202,6 +296,7 @@ async def _execute_web(run: WebTestRun, project_id: UUID, project_identifier: st
                 base_url=config.get("base_url") or test.get("base_url"),
                 headless=bool(config.get("headless", True)),
                 timeout=int(config.get("timeout", web_case_runner.WEB_RUN_TIMEOUT)),
+                selection=config.get("selection"),
             )
         elif test.get("script_language") in ("typescript", "javascript") and test.get("script_path"):
             operation = lambda test=test: web_typescript_runner.execute_typescript(
@@ -234,10 +329,20 @@ async def _create_run(db, run, operation, factory, cancel_hook=None) -> dict:
     else:
         run.start_time = datetime.now(timezone.utc)
     if isinstance(run, WebTestRun) and hasattr(run, "execution_config"):
-        from deeptutor.testlab_backend.services.web_case_runner import _LOCAL_OWNER
+        from deeptutor.testlab_backend.services.web_case_runner import _LOCAL_OWNER, _OWNER_STARTED_AT
 
-        run.execution_config = {**(run.execution_config or {}),
-                                "owner": _LOCAL_OWNER, "execution_started": True}
+        run.execution_config = {
+            **(run.execution_config or {}),
+            "owner": _LOCAL_OWNER,
+            "owner_started_at": _OWNER_STARTED_AT,
+            "execution_started": True,
+            "progress": {
+                "phase": "executing",
+                "completed_steps": ["已锁定套件和执行地址，已登记独立后台运行"],
+                "current_step": (run.execution_config or {}).get("batch_name") or run.identifier,
+                "blocking_issue": None,
+            },
+        }
     db.add(run)
     await db.commit()
     await db.refresh(run)
@@ -268,6 +373,12 @@ async def _create_run(db, run, operation, factory, cancel_hook=None) -> dict:
                     current.error_message = f"{type(error).__name__}: {error}"
                 else:
                     return
+                if isinstance(current, WebTestRun):
+                    current.execution_config = {
+                        **(current.execution_config or {}),
+                        "progress": _terminal_web_progress(current),
+                    }
+                    session.add(current)
                 finished_at = datetime.now(timezone.utc)
                 if hasattr(current, "finished_at"):
                     current.finished_at = finished_at
@@ -314,6 +425,9 @@ async def wait(run_id: str) -> None:
     task = _ACTIVE.get(key)
     if task:
         await asyncio.gather(task, return_exceptions=True)
+    # Done callbacks register the DB cleanup after the task's awaiters resume.
+    # Yield once so wait() cannot return while a failed run still says running.
+    await asyncio.sleep(0)
     cleanup = _CLEANUP.get(key)
     if cleanup:
         await asyncio.gather(cleanup, return_exceptions=True)
@@ -364,6 +478,8 @@ async def execute_web_suites(db, project: Project, tests: list, *, execution_con
     config = dict(execution_config or {})
     if config.get("persist_base_url") and not config.get("base_url"):
         raise ValueError("持久化执行地址时必须提供有效的 base_url")
+    if (config.get("selection") or {}).get("selection_mode") == "single_case" and len(tests) != 1:
+        raise ValueError("精确单用例执行只能对应一个套件，不能退回整套或多场景执行")
     snapshots = []
     for test in tests:
         base_url = config.get("base_url") or test.base_url
@@ -392,6 +508,10 @@ async def execute_web_suites(db, project: Project, tests: list, *, execution_con
         execution_config={**config, "scope": "operation", "selected_scenarios": snapshots,
                           "batch_name": " / ".join(t.name for t in tests), "scenarios": [], "cases": []},
     )
+    from deeptutor.testlab_backend.services.web_case_runner import recover_web_runs
+    recovered = await recover_web_runs(db)
+    if recovered["recovered"]:
+        await db.commit()
     await _lock_web_execution(db, {"project_id": project.id}, snapshots)
     return await _create_run(
         db, run, _execute_web(run, project.id, project.identifier, snapshots, config, factory), factory,

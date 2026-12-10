@@ -543,18 +543,23 @@ class TestcaseGenService:
         rows = sorted(rows, key=lambda r: order.get(r.id, len(order)))
         return [case_to_dict(c) for c in rows]
 
-    async def _next_case_no(self, project_id: UUID) -> str:
-        count = (
-            await self.db.execute(
-                select(func.count()).select_from(TCLibraryCase).where(
-                    TCLibraryCase.project_id == project_id
-                )
-            )
-        ).scalar_one()
-        return f"TC-{count + 1:03d}"
+    async def _next_case_no(self, project_id: UUID, module: str | None = None) -> str:
+        """手工新建用例的编号:与流水线同一规则 TC-模块缩写-三位序号。
+
+        无模块名时退化为项目内全局序号,仍保证同模块接续、不撞号。
+        """
+        from deeptutor.testlab_backend.services.testcase_pipeline import (
+            _load_case_no_state,
+            _next_case_no as _build_case_no,
+        )
+
+        abbrs, seqs = await _load_case_no_state(self.db, project_id)
+        return _build_case_no((module or "").strip(), None, abbrs, seqs)
 
     async def create_case(self, project_id: UUID, user_id: UUID, data: dict) -> dict:
-        case_no = (data.get("case_no") or "").strip() or await self._next_case_no(project_id)
+        case_no = (data.get("case_no") or "").strip() or await self._next_case_no(
+            project_id, data.get("module")
+        )
         batch_id = UUID(data["batch_id"]) if data.get("batch_id") else None
         # 显式传 case_version 优先;否则继承批次的版本
         case_version = data.get("case_version")

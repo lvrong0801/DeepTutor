@@ -21,6 +21,7 @@ import re
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any, AsyncIterator, Optional
+from uuid import UUID
 
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.runnables import RunnableConfig
@@ -28,6 +29,9 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.pregel import Pregel
 
 from deeptutor.testlab_backend.agents.web_mcp.browser_execution import execution_config
+from deeptutor.testlab_backend.agents.web_mcp.llm_override import (
+    resolve_model_selection_override,
+)
 from deeptutor.testlab_backend.services.destructive_confirmation import (
     authorize_turn, authorized_config, confirmation_metadata, consume_preview, record_preview,
 )
@@ -59,6 +63,91 @@ logger = logging.getLogger(__name__)
 
 # thread_id -> dsh session_id 内存级映射(单进程内)
 _thread_to_session: dict[str, str] = {}
+
+
+def _web_run_reference(value: Any, depth: int = 0) -> str | None:
+    """Find a submitted Web run only in structured business-result envelopes."""
+    if depth > 6 or not isinstance(value, dict):
+        return None
+    run_id = value.get("run_id")
+    identifier = value.get("identifier")
+    if isinstance(run_id, str) and isinstance(identifier, str) and identifier.startswith("WTR-"):
+        try:
+            UUID(run_id)
+        except ValueError:
+            pass
+        else:
+            return run_id
+    for key in ("business_result", "result", "data", "structuredContent"):
+        reference = _web_run_reference(value.get(key), depth + 1)
+        if reference:
+            return reference
+    # FastMCP serializes dictionary results into text content on the wire. Parse
+    # only complete JSON text blocks; arbitrary model prose is never a run record.
+    content = value.get("content")
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            text = block.get("text")
+            if not isinstance(text, str):
+                continue
+            try:
+                decoded = json.loads(text)
+            except (json.JSONDecodeError, TypeError):
+                continue
+            reference = _web_run_reference(decoded, depth + 1)
+            if reference:
+                return reference
+    return None
+
+
+def _format_dsh_handoff(
+    error: str, tool_calls: list[tuple[str, dict]], run_status: dict | None,
+) -> str:
+    """An interrupted turn gets a useful handoff, not a generic transport error."""
+    last_tool = tool_calls[-1][0] if tool_calls else "本轮业务处理"
+    lines = [
+        "### 本轮未完成：执行链已中止",
+        "- **已完成/已执行到的步骤**：" + (
+            "；".join(str(step) for step in run_status.get("completed_steps") or [])
+            if run_status and run_status.get("completed_steps") else f"最后调用到 `{last_tool}`"
+        ),
+        "- **当前步骤**：" + str(
+            (run_status or {}).get("current_step") or last_tool
+        ),
+        "- **遇到的问题**：" + error[-4000:],
+    ]
+    if run_status:
+        lines.append(
+            "- **后台运行核对**："
+            f"`{run_status.get('identifier')}` / `{run_status.get('run_id')}`，"
+            f"数据库状态为 `{run_status.get('status')}`；"
+            "提交执行不代表测试通过。"
+        )
+    lines.append("- **下一步**：" + str(
+        (run_status or {}).get("next_step")
+        or "根据最后一次真实工具结果修复上述问题后，从该步骤继续；不得把未执行的部分报成完成。"
+    ))
+    return "\n".join(lines)
+
+
+async def _read_interrupted_web_status(tool_results: list[dict]) -> dict | None:
+    submitted_by = {
+        "run_webtest_suite", "web__run_webtest_suite",
+        "mcp__testlab_biz__run_webtest_suite",
+    }
+    run_id = next((reference for item in reversed(tool_results)
+                   if item.get("tool_name") in submitted_by
+                   and (reference := _web_run_reference(item.get("result"))) is not None), None)
+    if run_id is None:
+        return None
+    from deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools import get_test_execution_status
+    try:
+        return await get_test_execution_status.coroutine(run_id, wait_seconds=0)
+    except Exception as exc:  # Preserve the original watchdog error as primary evidence.
+        logger.warning("[dsh-driver] interrupted run status lookup failed: %s", exc)
+        return None
 
 
 def dsh_session_cwd(thread_id: str) -> _Path:
@@ -166,11 +255,9 @@ def _run_context(config: Optional[RunnableConfig]) -> tuple[dict[str, str], dict
         "sub_function_id": str(merged.get("sub_function_id") or ""),
         "web_execution_mode": str(normalized.get("web_execution_mode") or ""),
     }
-    override = {key: str(merged[key]).strip() for key in
-                ("llm_model", "llm_api_base", "llm_api_key") if merged.get(key)}
-    if len(override) != 3:
-        override = {}
-    return context, override
+    # 对话里选中的模型只以 profile/model 两个 id 到达服务端；网关与密钥在这里解析，
+    # 凭据永远不下发浏览器（llm_override 缺参时明确报错，不静默退回默认模型）。
+    return context, resolve_model_selection_override(merged)
 
 
 def _extract_latest_user_text(state: MessagesState) -> str:
@@ -350,9 +437,11 @@ async def _dsh_runner_node(
     texts: list[str] = []
     thinkings: list[str] = []
     tool_calls: list[tuple[str, dict]] = []
+    tool_results: list[dict[str, Any]] = []
     diagnostics: list[str] = []
     final_text = ""
     errors: list[str] = []
+    error_msg: Optional[str] = None
     dsh_terminal_reason: Optional[dict[str, Any]] = None
     pending_preview: dict[str, Any] | None = None
     preview_attempted = False
@@ -424,6 +513,11 @@ async def _dsh_runner_node(
                         "input_preview": str(ev.raw.get("input"))[:300] if ev.raw.get("input") is not None else None,
                     })
                 elif ev.type == "tool_result":
+                    tool_results.append({
+                        "callId": ev.raw.get("callId"), "tool_name": ev.tool_name,
+                        "result": ev.raw.get("result"),
+                    })
+                    tool_results = tool_results[-100:]
                     if authorization and ev.tool_name in {
                         authorization["action"], f"mcp__testlab_biz__{authorization['action']}",
                     }:
@@ -460,8 +554,11 @@ async def _dsh_runner_node(
         raise
     except Exception as exc:
         capture_outcome = "error"
-        capture_error = str(exc)
-        raise
+        error_msg = "\n".join([*errors, str(exc) or type(exc).__name__])
+        capture_error = error_msg
+        # Return the same structured handoff as a DSH error event. The original
+        # exception remains in logs/capture; user cancellation is handled above.
+        logger.exception("[dsh-driver] stream failed; returning structured handoff")
     finally:
         # stream_chat has already awaited its owned process cleanup before this
         # boundary is reached, including generator cancellation. Keep reports,
@@ -525,8 +622,10 @@ async def _dsh_runner_node(
 
     # 拼接最终 AI 消息: 简单约定 - final_text 优先,否则合并 text segments
     body = final_text or "\n".join(texts) or "(dsh 未产生文本输出)"
+    interrupted_run_status = None
     if error_msg:
-        body = f"dsh 执行错误: {error_msg}\n\n" + body
+        interrupted_run_status = await _read_interrupted_web_status(tool_results)
+        body = _format_dsh_handoff(error_msg, tool_calls, interrupted_run_status)
 
     # 把工具调用 / thinking 摘要挂到 additional_kwargs, 便于前端/诊断消费
     meta = {
@@ -538,6 +637,7 @@ async def _dsh_runner_node(
         ],
         "dsh_thinking_segments": len(thinkings),
         "dsh_error": error_msg,
+        "dsh_interrupted_run_status": interrupted_run_status,
         "dsh_terminal_reason": dsh_terminal_reason,
         # Retain bounded diagnostics for security/startup acceptance; dsh can
         # exit 0 with a model answer even when every MCP plugin is inactive.

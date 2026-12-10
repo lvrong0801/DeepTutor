@@ -140,6 +140,75 @@ def _find_orphan_daemon() -> int | None:
     return pid if isinstance(pid, int) and pid > 0 else None
 
 
+def _listener_pid() -> int | None:
+    """52800 ownership is readable without the daemon's private named pipe.
+
+    A restricted token can never open that pipe, so status IPC alone would make
+    this controller spawn a duplicate daemon that cannot outlive the host. The
+    listener is the same evidence the backend already accepts for "UP".
+    """
+    if os.name != "nt":
+        return None
+    command = (
+        "(Get-NetTCPConnection -LocalPort 52800 -State Listen -ErrorAction SilentlyContinue | "
+        "Select-Object -First 1).OwningProcess"
+    )
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in (out.stdout or "").splitlines():
+        try:
+            pid = int(line.strip())
+        except ValueError:
+            continue
+        if pid > 0:
+            return pid
+    return None
+
+
+def _pid_image_name(pid: int) -> str:
+    """Empty string means "not visible", which a restricted token cannot fix.
+
+    tasklist/CIM/Get-Process all hide the user's daemon from the platform token,
+    so visibility here is an optional strengthener, never a precondition.
+    """
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    text = (out.stdout or "").strip()
+    if not text.startswith('"'):
+        return ""
+    return text.split('"')[1].strip()
+
+
+def _listening_daemon_pid() -> int | None:
+    """The daemon holding the dedicated 52800 WS port.
+
+    Process identity may be invisible under a restricted token; the port is
+    BrowserSkill-only, so a readable listener is sufficient evidence for reuse
+    (never for kill, which stays limited to IPC-confirmed pids).
+    """
+    pid = _listener_pid()
+    if pid is None:
+        return None
+    image = _pid_image_name(pid)
+    if image and "bsk" not in image.lower():
+        return None
+    return pid
+
+
+
+
 def cmd_start(_args: argparse.Namespace) -> int:
     if not BSK_EXE.exists():
         print(f"❌ bsk.exe 不存在: {BSK_EXE}", flush=True)
@@ -148,6 +217,18 @@ def cmd_start(_args: argparse.Namespace) -> int:
         pid = _find_orphan_daemon()
         print(f"✅ daemon 已在运行 (pid={pid}, ws=ws://127.0.0.1:52800)", flush=True)
         _write_pid(pid) if pid else None
+        return 0
+    # Never spawn a duplicate just because status IPC is unreadable. A confirmed
+    # 52800 listener owned by bsk.exe already IS the daemon to reuse; a second
+    # detached child only dies under the host and reports a bogus log error.
+    listener = _listening_daemon_pid()
+    if listener is not None:
+        try:
+            _write_pid(listener)
+        except OSError:
+            pass
+        print(f"✅ daemon 已在运行 (pid={listener}, ws=ws://127.0.0.1:52800)", flush=True)
+        print("   当前令牌无权读 daemon 私有 IPC；按 52800 监听 + bsk.exe 身份复用，未重复拉起", flush=True)
         return 0
     _ensure_control_dir()
     log_fh = LOG_FILE.open("ab", buffering=0)
@@ -191,8 +272,17 @@ def cmd_start(_args: argparse.Namespace) -> int:
 def cmd_stop(_args: argparse.Namespace) -> int:
     pid = _find_orphan_daemon()
     if not pid:
-        print("ℹ️ 无活动 daemon", flush=True)
+        # Killing a PID we cannot attribute would risk an unrelated process.
+        listener = _listening_daemon_pid()
         _clear_pid()
+        if listener is not None:
+            print(
+                f"⚠️ 52800 由 pid={listener} 持有，但当前令牌无法确认其身份，拒绝 kill。"
+                " 请在独立 PowerShell 执行: python scripts/bsk_daemon.py stop",
+                flush=True,
+            )
+            return 8
+        print("ℹ️ 无活动 daemon", flush=True)
         return 0
     if not _pid_alive(pid):
         _clear_pid()
@@ -221,6 +311,9 @@ def cmd_status(_args: argparse.Namespace) -> int:
         return 1
     error = status.get("status_error") or {}
     if error:
+        listener = _listening_daemon_pid()
+        if listener is not None:
+            print(f"daemon: UP pid={listener} (52800 listen; 当前令牌无权读 IPC，扩展状态未确认)", flush=True)
         print(f"daemon: STATUS ERROR - {error.get('message') or 'unknown error'}", flush=True)
         if getattr(_args, "json", False) or not sys.stdout.isatty():
             print(json.dumps(status, ensure_ascii=False), flush=True)

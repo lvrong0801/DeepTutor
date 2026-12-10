@@ -85,6 +85,10 @@ async def test_web_operation_is_one_public_run_and_one_report(count, monkeypatch
     monkeypatch.setattr("deeptutor.testlab_backend.services.web_case_runner.resolve_script", lambda _: Mock())
     monkeypatch.setattr("deeptutor.testlab_backend.services.allure_report.generate_single_file_report",
                         Mock(return_value="allure-reports/PR-test/parent/index.html"))
+    monkeypatch.setattr(
+        "deeptutor.testlab_backend.services.web_case_runner.recover_web_runs",
+        AsyncMock(return_value={"scanned": 0, "recovered": 0}),
+    )
     run = SimpleNamespace(
         id=uuid4(), project_id=uuid4(), identifier="WTR-parent", execution_config={},
         status="running", total_tests=0, passed_tests=0, failed_tests=0, skipped_tests=0,
@@ -125,6 +129,59 @@ async def test_web_operation_is_one_public_run_and_one_report(count, monkeypatch
     assert run.total_tests == 2 * count
     assert run.status == "completed"
     assert factory.sessions == 1
+
+
+@pytest.mark.asyncio
+async def test_web_finalise_persists_terminal_json_after_reporting_checkpoint(monkeypatch):
+    """Re-read a real DB row; an in-place JSON mutation is not an ORM change."""
+    from datetime import datetime, timezone
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import StaticPool
+    from deeptutor.testlab_backend.models.project import Project
+    from deeptutor.testlab_backend.models.web_test import WebTestRun
+
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:", poolclass=StaticPool)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    project_id, run_id = uuid4(), uuid4()
+    async with engine.begin() as connection:
+        await connection.run_sync(Project.__table__.create)
+        await connection.run_sync(WebTestRun.__table__.create)
+    async with factory() as db:
+        db.add(Project(id=project_id, identifier="PR-test", name="test", created_by=uuid4()))
+        db.add(WebTestRun(
+            id=run_id, project_id=project_id, identifier="WTR-parent", status="running",
+            execution_config={"progress": {"phase": "executing"}},
+        ))
+        await db.commit()
+
+    monkeypatch.setattr(service, "_junit", Mock(
+        return_value="allure-reports/PR-test/WTR-parent/junit.xml",
+    ))
+    monkeypatch.setattr(
+        "deeptutor.testlab_backend.services.allure_report.generate_single_file_report",
+        Mock(return_value="allure-reports/PR-test/WTR-parent/index.html"),
+    )
+    items = [{
+        "result_identifier": "WTR-child", "status": "completed",
+        "total": 1, "passed": 1, "failed": 0, "skipped": 0, "cases": [],
+    }]
+    try:
+        await service._finalise(
+            run_id, factory, project_id, "webtest", items, datetime.now(timezone.utc),
+        )
+        async with factory() as db:
+            persisted = await db.get(WebTestRun, run_id)
+            assert persisted.status == "completed"
+            assert persisted.report_path == "allure-reports/PR-test/WTR-parent/index.html"
+            assert "junit_path" in persisted.execution_config, persisted.execution_config
+            assert persisted.execution_config["junit_path"].endswith("/junit.xml")
+            assert persisted.execution_config["scenarios"][0]["passed"] == 1
+            progress = persisted.execution_config["progress"]
+            assert progress["phase"] == "completed"
+            assert progress["current_step"] is None
+            assert progress["next_step"] == "本运行已完成，按实际计数报告验收结果"
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -196,6 +253,121 @@ async def test_cancel_waits_for_database_cleanup(monkeypatch):
     assert await service.cancel(result["run_id"])
     assert run.status == "cancelled"
     assert not service._ACTIVE and not service._CLEANUP
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["exception", "cancel"])
+async def test_web_cleanup_persists_terminal_progress(monkeypatch, outcome):
+    run = SimpleNamespace(
+        id=uuid4(), project_id=uuid4(), web_test_id=uuid4(), status="running",
+        identifier=f"WTR-cleanup-{outcome}", execution_config={}, error_message=None,
+        start_time=None, duration_ms=None, total_tests=0, passed_tests=0,
+        failed_tests=0, skipped_tests=0, report_path=None,
+    )
+
+    class OperationModelMeta(type):
+        def __instancecheck__(cls, instance):
+            return instance is run
+
+    class OperationModel(metaclass=OperationModelMeta):
+        pass
+
+    monkeypatch.setattr(service, "WebTestRun", OperationModel)
+    db = FakeDB(run)
+    factory = FakeFactory(db)
+    entered = asyncio.Event()
+
+    async def operation():
+        entered.set()
+        if outcome == "exception":
+            raise RuntimeError("真实收尾异常")
+        await asyncio.Event().wait()
+
+    result = await service._create_run(db, run, operation(), factory)
+    await entered.wait()
+    if outcome == "cancel":
+        assert await service.cancel(result["run_id"])
+    else:
+        await service.wait(result["run_id"])
+    assert run.status == ("cancelled" if outcome == "cancel" else "failed")
+    assert run.execution_config["progress"]["phase"] == run.status
+    assert run.execution_config["progress"]["current_step"] is None
+    assert run.execution_config["progress"]["blocking_issue"] == run.error_message
+    assert service.web_run_status(run)["success"] is False
+    assert not service._ACTIVE and not service._CLEANUP
+
+
+@pytest.mark.asyncio
+async def test_finished_submission_does_not_cancel_owned_background_task(monkeypatch):
+    run = SimpleNamespace(
+        id=uuid4(), project_id=uuid4(), web_test_id=uuid4(),
+        status="running", identifier="WTR-independent", execution_config={},
+        error_message=None, start_time=None, duration_ms=None,
+    )
+
+    class OperationModelMeta(type):
+        def __instancecheck__(cls, instance):
+            return instance is run
+
+    class OperationModel(metaclass=OperationModelMeta):
+        pass
+
+    monkeypatch.setattr(service, "WebTestRun", OperationModel)
+    db = FakeDB(run)
+    factory = FakeFactory(db)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def operation():
+        entered.set()
+        await release.wait()
+        run.status = "completed"
+
+    async def submit():
+        return await service._create_run(db, run, operation(), factory)
+
+    submission = asyncio.create_task(submit())
+    result = await submission
+    await entered.wait()
+    owned = service._ACTIVE[result["run_id"]]
+    # Once submission finishes, cancelling that completed caller cannot own or
+    # propagate cancellation into the separately registered execution task.
+    submission.cancel()
+    await asyncio.sleep(0)
+    assert not owned.cancelled() and not owned.done()
+    assert run.status == "running"
+    release.set()
+    await service.wait(result["run_id"])
+    assert run.status == "completed"
+    assert not service._ACTIVE and not service._CLEANUP
+
+
+@pytest.mark.asyncio
+async def test_web_status_separates_running_from_real_terminal_failure():
+    run = SimpleNamespace(
+        id=uuid4(), web_test_id=uuid4(), identifier="WTR-status", status="running",
+        execution_config={"execution_started": True, "batch_name": "订单管理",
+                          "progress": {"phase": "executing",
+                                       "completed_steps": ["已登记后台运行"],
+                                       "current_step": "订单管理"}},
+        total_tests=0, passed_tests=0, failed_tests=0, skipped_tests=0,
+        duration_ms=None, report_path=None, error_message=None,
+    )
+    running = service.web_run_status(run)
+    assert running["success"] is None
+    assert running["status"] == "running"
+    assert running["next_step"].startswith("继续查询")
+    run.status = "failed"
+    run.error_message = "真实断言失败"
+    failed = service.web_run_status(run)
+    assert failed["success"] is False
+    assert failed["blocking_issue"] == failed["error_message"] == "真实断言失败"
+    assert failed["next_step"].startswith("读取阻塞原因")
+    assert failed["progress"]["phase"] == "failed"
+    assert failed["progress"]["current_step"] is None
+    assert failed["progress"]["completed_steps"] == ["已登记后台运行"]
+    assert failed["progress"]["blocking_issue"] == "真实断言失败"
+    assert failed["current_step"] is None
 
 
 @pytest.mark.asyncio

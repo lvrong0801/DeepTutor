@@ -4,13 +4,15 @@ import { apiClient } from "./client";
 
 export const CASE_TYPES = [
   "functional",
+  "ui",
   "boundary",
   "exception",
+  "realtime",
+  "permission",
   "scenario",
-  "ui",
+  "security",
   "api",
   "performance",
-  "security",
 ] as const;
 export const TEST_CATEGORIES = ["functional", "ui", "api", "performance", "security"] as const;
 export const PRIORITIES = ["P0", "P1", "P2", "P3"] as const;
@@ -19,7 +21,17 @@ export const CASE_TYPE_LABELS: Record<string, string> = {
   functional: "功能",
   boundary: "边界",
   exception: "异常",
+  realtime: "实时性",
+  permission: "权限",
   scenario: "场景",
+  ui: "界面",
+  api: "接口",
+  performance: "性能",
+  security: "安全",
+};
+
+export const CASE_CATEGORY_LABELS: Record<string, string> = {
+  functional: "功能",
   ui: "界面",
   api: "接口",
   performance: "性能",
@@ -276,12 +288,45 @@ export interface ParsedSourceFile {
   text: string;
   chars: number;
   truncated: boolean;
+  /** 解析前的原始字符数(截断时用于说明丢了多少) */
+  total_chars?: number;
+  /** PDF 等分页文档的总页数 */
+  pages?: number | null;
+  /** 实际解析到的页数 */
+  pages_read?: number | null;
+  /** 实际使用的解析器,例如 pymupdf4llm / pymupdf4llm+vision / python-docx */
+  parser?: string | null;
+  /** 解析覆盖情况说明(页数、公式回退、扫描页识别失败等) */
+  notes?: string[];
   attachment_id?: string;
   module_id?: string;
   project_id?: string | null;
   persisted?: boolean;
   download_url?: string;
 }
+
+export interface KnowledgeBaseStatus {
+  available: boolean;
+  kb_name: string | null;
+  server_url: string | null;
+  reason: string | null;
+  detail: string | null;
+}
+
+/** 知识库(RAG)是否真的能检索:开关默认打开前必须先问它 */
+export async function getKnowledgeBaseStatus(
+  projectIdentifier: string
+): Promise<KnowledgeBaseStatus> {
+  const response = await fetch(
+    `/api/v2${base(projectIdentifier)}/knowledge-base/status`,
+    { credentials: "include" }
+  );
+  if (!response.ok) {
+    throw new Error(`知识库状态检查失败: ${response.status}`);
+  }
+  return response.json();
+}
+
 
 export const SOURCE_FILE_ACCEPT =
   ".docx,.pdf,.xlsx,.csv,.txt,.md,.json,.yaml,.yml,.xml,.log,.png,.jpg,.jpeg,.webp,.bmp,.gif";

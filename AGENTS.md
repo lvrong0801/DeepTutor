@@ -15,6 +15,8 @@ For performance-test work under `backend/workspace/perftest`, read `.workbuddy/m
 
 需要脱离工具宿主、但仍由用户显式一键启动时，可在普通 PowerShell 用 `python scripts/hosted_testlab.py start`。该入口建立仅本次显式运行的交互式宿主（不是登录/开机自启动），`start daemon` 单独启动或复用 BrowserSkill daemon。已有健康应用服务不会被静默跨宿主接管；先从原宿主明确停止再迁移。关闭宿主仍可能结束其服务。
 
+**2026-12-08 补充**：整体 `start`（非 `--only`）结束时会做一次 best-effort 的 BrowserSkill daemon 确保（`ensure_bsk_daemon_best_effort`）：daemon 已运行则复用；未运行且宿主树不在 WorkBuddy 沙箱下时，自动经 `hosted_testlab.py start daemon` 注册交互宿主拉起并轮询确认；宿主受限或不可判定时只打印引导文案，**从不计入启动失败项**（外部浏览器服务不阻塞 PG/API/web/LangGraph 就绪）。WorkBuddy 沙箱内禁止 `schtasks` 与 breakaway 常驻子进程，故沙箱拉起的服务栈永远只给出引导，由用户在独立 PowerShell 执行引导命令。
+
 `python scripts/testlab_stack.py status` 是整体验收入口；`--only` 只用于明确授权的局部故障诊断，不能从单个端口健康推断整项目已恢复。停止/重启也必须走同一启动器；未经明确授权，不自动 stop/restart 完整项目。用户选择无开机自启动，不创建登录/开机触发计划任务或 WorkBuddy 定时启动；上述 `hosted_testlab.py` 仅是明确请求后启动当次交互宿主。
 
 # DeepTutor — Agent-Native Architecture

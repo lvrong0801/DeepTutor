@@ -23,7 +23,9 @@ ROOT_ENV = "TESTLAB_WEB_BROWSER_ROOT"
 PROFILE_ENV = "TESTLAB_WEB_BROWSER_PROFILE_DIR"
 CDP_ENV = "TESTLAB_WEB_CDP_ENDPOINT"
 BSK_INSTANCE_ENV = "TESTLAB_WEB_BSK_INSTANCE_ID"
-CDP_DEFAULT = "http://127.0.0.1:9222"
+# 9222/9223 是各自动化项目的事实标准端口，本机多项目并存必撞；平台专用
+# Chrome 固定走独立端口 9333，可用 TESTLAB_WEB_CDP_ENDPOINT 显式覆盖。
+CDP_DEFAULT = "http://127.0.0.1:9333"
 _RUN_BROWSER_LEASE_ACTIVE = ContextVar("testlab_headful_browser_lease", default=False)
 logger = logging.getLogger(__name__)
 from urllib.parse import urlparse
@@ -82,7 +84,7 @@ def browser_service_settings(*, executable: Path | None = None) -> dict:
     if executable is None:
         raise ValueError("测试专用 Chrome 必须提供明确的浏览器可执行文件")
     return {
-        "key": "shared_chrome", "name": "test Chrome :9222", "port": port,
+        "key": "shared_chrome", "name": f"test Chrome :{port}", "port": port,
         "health_path": "/json/version",
         "executable": str(executable),
     }
@@ -648,6 +650,12 @@ def browser_launch_options() -> dict:
         # Persistent contexts otherwise default to a fixed 1280x720 viewport even
         # when the operating-system Chrome window is maximized.
         "no_viewport": True,
+        # Playwright appends --no-sandbox whenever chromiumSandbox !== True, and
+        # Chrome then shows the "unsupported command line flag" warning bar on
+        # every window of this profile. Opting in explicitly keeps the OS
+        # sandbox on (the desktop Chrome sandbox works on Windows) and silences
+        # that bar, which users read as a browser fault.
+        "chromium_sandbox": True,
         "ignore_default_args": [
             "--disable-extensions", "--disable-component-extensions-with-background-pages",
         ],
@@ -665,6 +673,30 @@ def browser_launch_options() -> dict:
             raise RuntimeError("TESTLAB_CHROME_EXECUTABLE 不是有效的桌面 Chrome")
         options["executable_path"] = executable
     return options
+
+
+def launch_managed_persistent_context(driver):
+    """Launch the isolated Chrome with the OS sandbox on whenever the host allows it.
+
+    Playwright appends ``--no-sandbox`` unless ``chromium_sandbox`` is true, and
+    Chrome then paints a red "unsupported command line flag" bar across every
+    window of the dedicated profile. Hosts that cannot create the Chrome sandbox
+    (a low-integrity process, for example) fail the launch outright, so retry once
+    without the sandbox rather than losing headful exploration over a warning bar.
+    """
+    options = browser_launch_options()
+    try:
+        return driver.chromium.launch_persistent_context(**options)
+    except Exception as error:
+        if options.get("chromium_sandbox") is not True:
+            raise
+        logger.warning(
+            "专用 Chrome 开启操作系统沙箱后无法启动，回退为 --no-sandbox"
+            "（窗口会显示命令行标记警告条）：%s",
+            str(error).splitlines()[0] if str(error) else type(error).__name__,
+        )
+        options["chromium_sandbox"] = False
+        return driver.chromium.launch_persistent_context(**options)
 
 
 class BrowserLease:
@@ -776,7 +808,7 @@ def run_browser_scope_sync(context: dict):
                         raise RuntimeError("CDP 端口已有未核验监听，拒绝为任务另开浏览器")
                 except urllib.error.URLError:
                     pass
-                persistent = driver.chromium.launch_persistent_context(**browser_launch_options())
+                persistent = launch_managed_persistent_context(driver)
                 managed = ChromeService(
                     driver, persistent.browser, persistent_context=persistent, owned=True,
                 )

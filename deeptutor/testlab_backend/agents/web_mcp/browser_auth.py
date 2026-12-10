@@ -34,6 +34,10 @@ TOKEN_FACTORY_HELPERS = frozenset({"TOKEN_FACTORY_LOGIN", "cached_login_state"})
 # name, role, project membership, or a same-origin credential alone.
 DECLARED_AUTH_HELPERS = {
     "utils.super_admin_session": {"dataset": "50020-超级管理员", "flow": "token_factory"},
+    # WSF-1046~1052 企业用户套件的受保护登录边界:脚本显式 import
+    # utils.enterprise_user_session(企业账户) 时才成立该跨场景依赖,
+    # 从而在探索期把 TESTLAB_DATA_USERNAME/PASSWORD 别名绑定到 BrowserSkill fill。
+    "utils.enterprise_user_session": {"dataset": "企业账户", "flow": "token_factory"},
 }
 
 

@@ -43,6 +43,51 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
+def _pid_exists(pid: int) -> bool | None:
+    """Report local liveness of `pid`; None when it cannot be determined."""
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            # 5 = 进程存在但当前进程无权查询(含更高级别完整性);87 = PID 不存在
+            return ctypes.get_last_error() == 5
+        try:
+            exit_code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return None
+            return exit_code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _owner_pid_alive(owner_id: str | None) -> bool | None:
+    """True/False when the recorded owner's backend process is locally alive/dead, else None."""
+    if not owner_id:
+        return None
+    parts = owner_id.split("-")
+    if len(parts) < 3 or parts[0] != "backend":
+        return None
+    try:
+        pid = int(parts[1])
+    except ValueError:
+        return None
+    return _pid_exists(pid)
+
+
 async def assert_task_owner(db, task_id: str | None = None) -> None:
     """Check the fencing token before each task-state/artifact write."""
     owner_id, generation = current_owner()
@@ -94,7 +139,18 @@ async def start_task_owner() -> int:
             owner = await session.get(CaseGenBackendOwner, 1, with_for_update=True)
             now = datetime.now(timezone.utc)
             if owner is not None and _utc(owner.expires_at) > now:
-                raise RuntimeError("另有活跃 backend 持有API用例生成宿主租约，不能误取消其任务")
+                # 硬杀或崩溃的旧宿主不会释放租约,未到期前必须先确认其进程是否还活着,
+                # 否则 restart 会在 90 秒租约窗口内反复启动失败。
+                if _owner_pid_alive(owner.owner_id) is not False:
+                    remaining = max(0, int((_utc(owner.expires_at) - now).total_seconds()))
+                    raise RuntimeError(
+                        "另有活跃 backend 持有API用例生成宿主租约，不能误取消其任务"
+                        f"（owner={owner.owner_id}, 剩余 {remaining}s）"
+                    )
+                logger.warning(
+                    "接管陈旧租约: 记录持有者 %s 的 backend 进程已不存在 (generation %s)",
+                    owner.owner_id, owner.generation,
+                )
             generation = (owner.generation if owner else 0) + 1
             if owner is None:
                 owner = CaseGenBackendOwner(id=1, generation=generation, owner_id=_OWNER_ID, expires_at=now)

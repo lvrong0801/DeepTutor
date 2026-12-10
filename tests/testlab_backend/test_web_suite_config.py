@@ -9,7 +9,7 @@ import threading
 import time
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 from uuid import uuid4
 from io import BytesIO
 from urllib.error import HTTPError
@@ -385,25 +385,70 @@ async def test_agent_suite_run_persists_explicit_url():
     web_test = Mock(
         id=uuid4(), project_id=uuid4(), script_language="python", base_url="http://old.example"
     )
-    session.get = AsyncMock(side_effect=[web_test, Mock(id=web_test.project_id)])
+    session.get = AsyncMock(side_effect=[web_test, Mock(id=web_test.project_id), None])
     factory = Mock()
     factory.return_value.__aenter__ = AsyncMock(return_value=session)
     factory.return_value.__aexit__ = AsyncMock(return_value=None)
-    runner = Mock(normalize_base_url=Mock(return_value="https://app.example"),
-                  execute_web_suite=AsyncMock(return_value={"status": "completed", "passed": 1}))
+    runner = Mock(normalize_base_url=Mock(return_value="https://app.example"))
+    aggregate = AsyncMock(return_value={
+        "run_id": str(uuid4()), "identifier": "WTR-background", "status": "running",
+    })
     with patch("deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools.async_session_factory", factory), patch(
         "deeptutor.testlab_backend.services.web_case_runner", runner
+    ), patch(
+        "deeptutor.testlab_backend.services.test_execution_aggregation.execute_web_suites", aggregate,
     ):
         result = await run_webtest_suite.coroutine(str(web_test.id), base_url="https://app.example/")
-    assert result["success"] is True
-    assert runner.execute_web_suite.await_args.kwargs["execution_config"]["persist_base_url"] is True
-    assert runner.execute_web_suite.await_args.kwargs["execution_config"]["base_url"] == "https://app.example"
+    assert result["success"] is None and result["status"] == "running"
+    assert aggregate.await_args.kwargs["execution_config"]["persist_base_url"] is True
+    assert aggregate.await_args.kwargs["execution_config"]["base_url"] == "https://app.example"
     session.get = AsyncMock(side_effect=[web_test, Mock(id=web_test.project_id)])
     with patch("deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools.async_session_factory", factory), patch(
         "deeptutor.testlab_backend.services.web_case_runner.normalize_base_url", side_effect=ValueError("invalid")
     ):
         result = await run_webtest_suite.coroutine(str(web_test.id), base_url="file:///etc/passwd")
     assert result == {"success": False, "error": "invalid"}
+
+
+@pytest.mark.asyncio
+async def test_execution_status_reads_real_terminal_result_and_does_not_resubmit():
+    from deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools import get_test_execution_status
+    from deeptutor.testlab_backend.models.web_test import WebTestRun
+
+    run_id = uuid4()
+    run = WebTestRun(
+        id=run_id, project_id=uuid4(), web_test_id=uuid4(),
+        identifier="WTR-status-query", status="running",
+        execution_config={
+            "execution_started": True, "batch_name": "订单管理",
+            "progress": {"phase": "executing", "completed_steps": ["已登记"],
+                         "current_step": "正在执行订单用例"},
+        },
+    )
+    session = AsyncMock()
+    session.get = AsyncMock(return_value=run)
+    session.refresh = AsyncMock()
+    factory = Mock()
+    factory.return_value.__aenter__ = AsyncMock(return_value=session)
+    factory.return_value.__aexit__ = AsyncMock(return_value=None)
+    recovery = AsyncMock(return_value={"scanned": 1, "recovered": 0})
+    with patch(
+        "deeptutor.testlab_backend.agents.web_mcp.tools.execution_tools.async_session_factory", factory,
+    ), patch(
+        "deeptutor.testlab_backend.services.web_case_runner.recover_web_runs", recovery,
+    ):
+        in_progress = await get_test_execution_status.coroutine(str(run_id))
+        run.status = "failed"
+        run.error_message = "实际订单 Toast 断言失败"
+        run.failed_tests = 1
+        run.total_tests = 2
+        terminal = await get_test_execution_status.coroutine(str(run_id))
+    assert in_progress["success"] is None and in_progress["status"] == "running"
+    assert in_progress["current_step"] == "正在执行订单用例"
+    assert terminal["success"] is False and terminal["status"] == "failed"
+    assert terminal["error_message"] == "实际订单 Toast 断言失败"
+    assert recovery.await_count == 2
+    assert session.get.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -562,24 +607,62 @@ async def test_web_recovery_owner_identity_and_time_boundaries(monkeypatch):
     from deeptutor.testlab_backend.services import web_case_runner as runner
 
     alive = SimpleNamespace(
-        is_running=lambda: True, status=lambda: "running",
+        is_running=lambda: True, status=lambda: "running", create_time=lambda: 1000.0,
         cmdline=lambda: ["python", "scripts/start_langgraph_worker.py", "2027"],
     )
-    monkeypatch.setattr("psutil.Process", Mock(return_value=alive))
+    process = Mock(return_value=alive)
+    monkeypatch.setattr("psutil.Process", process)
     created = _aware_utc(__import__("datetime").datetime(2026, 11, 16, 10, 0))
     run = Mock(spec=WebTestRun, created_at=created,
-               execution_config={"owner": "langgraph_worker_1:4321", "timeout": 300,
+               execution_config={"owner": "langgraph_worker_1:4321",
+                                 "owner_started_at": 1000.0, "timeout": 300,
                                  "execution_started": True})
-    # 即使运行已超过旧的 510 秒宽限期，只要登记的命名 worker 仍匹配，就继续保留。
-    after = _aware_utc(__import__("datetime").datetime(2026, 11, 16, 10, 9))
+    # 运行时长不是回收依据；脚本、端口和进程启动时间都一致才保留。
     assert runner.recovery_reason(run) is None
+    process.assert_called_with(4321)
     alive.cmdline = lambda: ["python", "other-script.py", "2027"]
     assert "worker 已退出" in runner.recovery_reason(run)
     alive.cmdline = lambda: ["python", "scripts/start_langgraph_worker.py", "2028"]
     assert "worker 已退出" in runner.recovery_reason(run)
+    alive.cmdline = lambda: ["python", "scripts/start_langgraph_worker.py", "2027"]
+    alive.create_time = lambda: 2000.0
+    assert "worker 已退出" in runner.recovery_reason(run), "PID 复用不是原 owner 存活"
+    # 本实现之前的持久化字段是 epoch 秒；字符串、NaN 等不能冒充新进程身份。
+    for legacy_or_invalid in (None, "1000.0", float("nan"), True):
+        run.execution_config["owner_started_at"] = legacy_or_invalid
+        alive.create_time = lambda: 2000.0
+        assert runner.recovery_reason(run) is None, "旧记录不因无法比较时间而被误杀"
     run.execution_config["execution_started"] = False
     run.execution_config["owner"] = None
     assert runner.recovery_reason(run) is None
+
+
+def test_web_recovery_process_and_permission_boundaries(monkeypatch):
+    import psutil
+    from deeptutor.testlab_backend.services import web_case_runner as runner
+
+    monkeypatch.setattr(
+        "psutil.Process", Mock(side_effect=psutil.NoSuchProcess(pid=4321)),
+    )
+    assert runner._owner_is_alive("langgraph_worker_1:4321", started_at=1000.0) is False
+    monkeypatch.setattr(
+        "psutil.Process", Mock(side_effect=psutil.AccessDenied(pid=4321)),
+    )
+    assert runner._owner_is_alive("langgraph_worker_1:4321", started_at=1000.0) is None
+    alive = SimpleNamespace(
+        is_running=lambda: True, status=lambda: "running", create_time=lambda: 1000.0,
+        cmdline=lambda: ["python", "anything.py"],
+    )
+    monkeypatch.setattr("psutil.Process", Mock(return_value=alive))
+    # 未登记身份的进程和未知 worker 标签均没有失效证据。
+    assert runner._owner_is_alive("external_worker:4321", started_at=1000.0) is None
+    assert runner._owner_is_alive("local:4321", started_at=1000.0) is True
+    assert runner._owner_is_alive("local:4321", started_at=2000.0) is False
+    alive.create_time = lambda: (_ for _ in ()).throw(psutil.AccessDenied(pid=4321))
+    assert runner._owner_is_alive("langgraph_worker_1:4321", started_at=1000.0) is None
+    assert runner.recovery_reason(Mock(execution_config={
+        "owner": "external_worker:4321", "owner_started_at": 1000.0,
+    })) is None
 
 
 @pytest.mark.asyncio
@@ -591,7 +674,13 @@ async def test_web_recovery_preserves_evidence_and_does_not_edit_live_runs(recov
 
     root = tmp_path / "webtest"
     monkeypatch.setattr(runner, "webtest_root", lambda: root)
-    monkeypatch.setattr(runner, "_owner_is_alive", lambda owner: False if owner == "langgraph_worker_1:77" else True)
+    owner_checks = []
+
+    def owner_is_alive(owner, *, started_at=None):
+        owner_checks.append((owner, started_at))
+        return False if owner == "langgraph_worker_1:77" else True
+
+    monkeypatch.setattr(runner, "_owner_is_alive", owner_is_alive)
     factory = recovery_db
     async with factory() as session:
         async with session.bind.begin() as conn:
@@ -601,7 +690,11 @@ async def test_web_recovery_preserves_evidence_and_does_not_edit_live_runs(recov
         await session.flush()
         orphan = WebTestRun(project_id=project.id, identifier="WTR-orphan", status="running",
                             created_at=_aware_utc(__import__("datetime").datetime(2026, 11, 16, 10, 0)),
-                            execution_config={"owner": "langgraph_worker_1:77", "timeout": 300})
+                            execution_config={"owner": "langgraph_worker_1:77",
+                                              "owner_started_at": 1000.0, "timeout": 300,
+                                              "progress": {"phase": "executing",
+                                                           "completed_steps": ["已提交后台执行"],
+                                                           "current_step": "公告发布"}})
         live = WebTestRun(project_id=project.id, identifier="WTR-live", status="running",
                            created_at=orphan.created_at,
                            execution_config={"owner": "langgraph_worker_1:88", "timeout": 300})
@@ -619,6 +712,22 @@ async def test_web_recovery_preserves_evidence_and_does_not_edit_live_runs(recov
         assert orphan.error_message.startswith("执行链恢复：") and orphan.report_path is None
         assert orphan.execution_config["junit_path"].endswith("WTR-orphan/junit.xml")
         assert orphan.execution_config["recovery_evidence"]["complete_junit"] is True
+        assert owner_checks[0] == ("langgraph_worker_1:77", 1000.0)
+        progress = orphan.execution_config["progress"]
+        assert progress["phase"] == "failed"
+        assert progress["completed_steps"] == ["已提交后台执行", "执行链恢复已登记，未生成用例统计"]
+        assert progress["current_step"] is None
+        assert progress["blocking_issue"] == orphan.error_message
+        assert progress["next_step"] == "保留现有产物，核对日志后重新提交一次运行"
+        assert isinstance(orphan.execution_config["recovered_at"], str)
+        assert orphan.execution_config["recovered_at"].endswith("+00:00")
+        from deeptutor.testlab_backend.services.test_execution_aggregation import web_run_status
+
+        status = web_run_status(orphan)
+        assert status["success"] is False and status["current_step"] is None
+        assert status["progress"]["phase"] == "failed"
+        assert status["total"] == status["passed"] == status["failed"] == 0
+        assert status["blocking_issue"] == orphan.error_message
         assert live.status == "running" and pending.status == "running"
         assert pending.execution_config["execution_started"] is False
         await session.commit()
@@ -644,7 +753,7 @@ async def test_web_recovery_without_junit_or_unknown_identity_fails_closed(recov
                              execution_config={"owner": None, "timeout": 300})
         session.add_all([old_orphan, unknown])
         await session.commit()
-        monkeypatch.setattr(runner, "_owner_is_alive", lambda owner: False if owner is not None else None)
+        monkeypatch.setattr(runner, "_owner_is_alive", lambda owner, *, started_at=None: False if owner is not None else None)
         result = await runner.recover_web_runs(session)
         assert result["recovered"] == 1
         assert old_orphan.status == "failed" and old_orphan.duration_ms is None
@@ -1990,3 +2099,170 @@ def test_redirect_only_allows_same_origin():
     handler = _SameOriginRedirect()
     with pytest.raises(RuntimeError, match="跨源重定向"):
         handler.redirect_request(Request("http://localhost:3782/report"), None, 302, "", {}, "http://example.com/report")
+
+
+def _load_order_case_for_offline_guard(monkeypatch):
+    """加载真实订单辅助函数，但不导入认证夹具或启动浏览器。"""
+    import importlib.util
+    from types import ModuleType
+
+    utils_module = sys.modules.get("utils")
+    if utils_module is None:
+        utils_module = ModuleType("utils")
+        utils_module.__path__ = []
+        monkeypatch.setitem(sys.modules, "utils", utils_module)
+    session = ModuleType("utils.platform_admin_session")
+    for name in (
+        "open_platform_page", "platform_admin_context", "platform_admin_page",
+        "platform_admin_state", "verify_platform_admin_role",
+    ):
+        setattr(session, name, None)
+    runtime = ModuleType("utils.runtime_store")
+    runtime.runtime_get = lambda _key: None
+    monkeypatch.setitem(sys.modules, "utils.platform_admin_session", session)
+    monkeypatch.setitem(sys.modules, "utils.runtime_store", runtime)
+    path = Path(__file__).resolve().parents[2] / (
+        "backend/workspace/webtest/tests/PR-1/WT-20261205-4055/test_case.py"
+    )
+    spec = importlib.util.spec_from_file_location("offline_order_owned_guard", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module, path
+
+
+def _fake_owned_option(module, owned, monkeypatch, *, direct_code=False):
+    option = Mock()
+    option_text = owned["name"] + (f" {owned['enterprise_code']}" if direct_code else "")
+    option.inner_text.return_value = option_text
+    option.count.return_value = 1
+    options = Mock()
+    options.filter.return_value = option
+    page = Mock()
+    page.get_by_role.return_value = options
+    control = Mock(value="", text="")
+
+    def select_option():
+        control.value = owned["name"]
+        control.text = owned["name"]
+    option.click.side_effect = select_option
+
+    class Expectation:
+        def __init__(self, target):
+            self.target = target
+
+        def to_have_count(self, expected):
+            assert self.target.count() == expected
+
+        def to_have_value(self, pattern):
+            assert pattern.search(self.target.value)
+
+        def to_contain_text(self, pattern):
+            assert pattern.search(self.target.text)
+
+    monkeypatch.setattr(module, "expect", lambda target: Expectation(target))
+    return page, control, option
+
+
+def test_order_modal_observes_options_before_opening_and_reuses_bound_evidence(monkeypatch):
+    module, path = _load_order_case_for_offline_guard(monkeypatch)
+    source = path.read_text(encoding="utf-8")
+    case_start = source.index("def test_wsf1027_tc006_owned_enterprise_order_entry_and_persistence(")
+    listener = source.index('page.on("response", option_observer)', case_start)
+    opening = source.index('open_platform_page(page, base_url, "/orders", "订单管理")', case_start)
+    assert listener < opening, "监听器必须早于订单页首次导航，不能错过首屏或弹窗企业响应"
+    unbind = source.index('page.remove_listener("response", option_observer)', case_start)
+    assert opening < unbind, "订单页加载期间必须保留同一监听器"
+
+    owned = {"enterprise_code": "qa-owned-code", "name": "Owned QA", "username": "qa-user"}
+    observations = [({"path": "/api/enterprise", "method": "GET", "status": 200},
+                     [{"ids": ["owned-id"]}])]
+    page, control, option = _fake_owned_option(module, owned, monkeypatch)
+    bound = module._select_owned_enterprise(
+        page, control, owned, None, True, observations=observations,
+    )
+    assert bound == "owned-id"
+    option.click.assert_called_once_with()
+    page.on.assert_not_called(), "共享observations已含弹窗首次GET，不得再丢失前置证据"
+
+
+def test_order_option_without_code_evidence_still_refuses_name_only_click(monkeypatch):
+    from contextlib import nullcontext
+
+    module, _ = _load_order_case_for_offline_guard(monkeypatch)
+    owned = {"enterprise_code": "qa-owned-code", "name": "Owned QA", "username": "qa-user"}
+    page, control, option = _fake_owned_option(module, owned, monkeypatch)
+    empty_lookup = SimpleNamespace(
+        request=SimpleNamespace(method="GET"),
+        url="https://service.example/api/enterprise?keyword=qa-owned-code",
+        status=200,
+        json=lambda: {"data": []},
+    )
+    page.expect_response.return_value = nullcontext(SimpleNamespace(value=empty_lookup))
+    with pytest.raises(AssertionError, match="没有自有code绑定证据"):
+        module._select_owned_enterprise(
+            page, control, owned, "member-id", True, observations=[],
+        )
+    option.click.assert_not_called()
+    control.click.assert_called_once_with()
+    control.fill.assert_has_calls([call(""), call("qa-owned-code")])
+    lookup_predicate = page.expect_response.call_args.args[0]
+    assert lookup_predicate(empty_lookup)
+
+    page, control, option = _fake_owned_option(module, owned, monkeypatch, direct_code=True)
+    assert module._select_owned_enterprise(
+        page, control, owned, "member-id", True, observations=[],
+    ) == "member-id"
+    option.click.assert_called_once_with()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows pytest process ownership")
+def test_empty_process_exit_retains_launch_evidence_without_secrets(monkeypatch, tmp_path):
+    from deeptutor.testlab_backend.services import web_case_runner as runner
+
+    process = Mock(_handle=432, pid=8765)
+    process.wait.return_value = 5
+
+    class Job:
+        def open(self):
+            pass
+
+        def assign_and_resume(self, handle, pid):
+            assert (handle, pid) == (432, 8765)
+
+        def settle(self, proc, assigned, *, terminate):
+            assert proc is process
+            assert assigned is True
+            assert terminate is False
+
+    monkeypatch.setattr(runner, "_WindowsRunJob", Job)
+    monkeypatch.setattr(runner.subprocess, "Popen", Mock(return_value=process))
+    env = {
+        "WEBTEST_PLATFORM_TOKEN": "not-to-be-logged",
+        "PYTEST_ADDOPTS": "--basetemp=diagnostic",
+        "PYTHONPATH": "project-root",
+    }
+    assert runner._run_pytest_process(
+        ["python", "-m", "pytest", "suite.py"], cwd=tmp_path, env=env,
+        temp_dir=tmp_path, timeout=30, cancel=threading.Event(),
+    ) == (5, False)
+    records = [json.loads(line) for line in
+               (tmp_path / "pytest-runner.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [record["event"] for record in records] == [
+        "launch", "spawned", "assigned_and_resumed", "process_exit",
+    ]
+    assert records[0]["command"] == ["python", "-m", "pytest", "suite.py"]
+    assert records[0]["control_env"]["PYTEST_ADDOPTS"] == "--basetemp=diagnostic"
+    assert "WEBTEST_PLATFORM_TOKEN" not in (tmp_path / "pytest-runner.jsonl").read_text(encoding="utf-8")
+    assert records[-1]["returncode"] == 5
+    assert records[-1]["pytest_output_bytes"] == 0
+
+
+def test_empty_process_failure_explains_missing_output_and_raw_exit_code():
+    from deeptutor.testlab_backend.services.web_case_runner import _pytest_failure_message
+
+    message = _pytest_failure_message("", 5)
+    assert "5" in message
+    assert "未产生标准输出或标准错误" in message
+    assert "pytest-runner.jsonl" in message
+    assert _pytest_failure_message("raw pytest collection error", 4) == "raw pytest collection error"
+    assert _pytest_failure_message("", 0) is None

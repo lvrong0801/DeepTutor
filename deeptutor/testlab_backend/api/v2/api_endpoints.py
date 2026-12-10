@@ -308,7 +308,7 @@ async def _resolve_openapi_spec(filename: str, raw: bytes, *, for_import: bool =
         try:
             extracted = await extract_text_from_upload(
                 filename, raw,
-                pdf_mode="vision" if ext == ".pdf" else "text",
+                pdf_mode="auto" if ext == ".pdf" else "text",
                 max_text_chars=_DOC_CONVERT_MAX_TEXT_CHARS,
             )
         except DocumentVisionTimeoutError as e:

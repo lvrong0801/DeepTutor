@@ -138,6 +138,82 @@ def cli_manifest_for_dsh(dsh_bin: Path) -> Path:
     raise RuntimeError("DSH Host cannot locate the pinned CLI manifest")
 
 
+def _minimal_probe_env() -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", ""), "SystemRoot": os.environ.get("SystemRoot", "")}
+
+
+def _bounded_stream(text: str | None, label: str) -> str:
+    return (text or "").strip()[:2048] or f"<empty {label}>"
+
+
+def _log_resolver_failure_diagnostics(interpreter: str, logger: logging.Logger) -> None:
+    """Failure-path evidence ladder: diagnostics only, never a retry or recovery.
+
+    The real resolution is not re-attempted. The two trivial probes separate a
+    broken Node startup (parent env, handle table, loader state) from resolver
+    script I/O, using the same minimal env so results stay comparable.
+    """
+    logger.error(
+        "DSH peer resolver environment: TESTLAB_DSH_NODE_BIN=%s PATH=%s",
+        os.environ.get("TESTLAB_DSH_NODE_BIN") or "<unset>",
+        os.environ.get("PATH", "")[:2048],
+    )
+    try:
+        import psutil
+
+        current = psutil.Process()
+        parent = current.parent()
+        logger.error(
+            "DSH peer resolver worker state: handles=%s rss_mb=%s children=%s "
+            "ppid=%s parent=%s cwd=%s console=%s",
+            current.num_handles(), current.memory_info().rss // 1048576,
+            len(current.children()),
+            parent.pid if parent else None,
+            parent.name() if parent else None,
+            os.getcwd(),
+            bool(os.environ.get("SystemDrive")),
+        )
+    except Exception:
+        logger.error("DSH peer resolver worker state unavailable (psutil)")
+    import time
+
+    which_node = shutil.which("node") or ""
+    comspec = os.environ.get("ComSpec") or "C:\\WINDOWS\\system32\\cmd.exe"
+    # fs pipes are implicated by the only context in which spawning fails.
+    # stdio=None inherits the worker's own redirected descriptors (log file /
+    # NUL) and tells inheritable-pipe creation apart from plain CreateProcess.
+    ladder = (
+        ("cmd-echo-pipes", [comspec, "/c", "echo ok"], None, True),
+        ("path-node22-version-pipes", [which_node, "--version"], None, True),
+        ("version-inherit-stdio", [interpreter, "--version"], None, False),
+        ("version-stdout-pipe-only", [interpreter, "--version"], None, "stdout-only"),
+        ("version-both-pipes", [interpreter, "--version"], None, True),
+        ("version-minimal-env-pipes", [interpreter, "--version"], _minimal_probe_env(), True),
+    )
+    for label, argv, probe_env, capture in ladder:
+        if not argv[0]:
+            logger.error("DSH peer resolver ladder %s skipped: interpreter unresolved", label)
+            continue
+        pipes = {"text": True, "encoding": "utf-8", "capture_output": True} \
+            if capture is True else (
+                {"text": True, "encoding": "utf-8", "stdout": subprocess.PIPE}
+                if capture == "stdout-only" else {})
+        started = time.monotonic()
+        try:
+            step = subprocess.run(argv, check=False, timeout=15, env=probe_env, **pipes)
+        except Exception as error:
+            logger.error("DSH peer resolver ladder %s could not run with %s after %.0fms: %r",
+                         label, argv[0], (time.monotonic() - started) * 1000, error)
+            continue
+        elapsed_ms = (time.monotonic() - started) * 1000
+        logger.error(
+            "DSH peer resolver ladder %s with %s (exit=%s, %.0fms): stderr=%s; stdout=%s",
+            label, argv[0], step.returncode, elapsed_ms,
+            _bounded_stream(getattr(step, "stderr", None), "stderr"),
+            _bounded_stream(getattr(step, "stdout", None), "stdout"),
+        )
+
+
 def install_dsh_domain_preload(
     existing: Path, package_path: Path, *, cli_manifest: Path,
     node_bin: str | None = None, logger: logging.Logger | None = None,
@@ -296,17 +372,38 @@ process.stdout.write(JSON.stringify(resolved))
         probe = subprocess.run([
             interpreter, "--eval", resolve_peers,
             cli_manifest.resolve().as_uri(), package_path.as_uri() + "/", json.dumps(peers),
-        ], text=True, encoding="utf-8", capture_output=True, check=False,
-        env={"PATH": os.environ.get("PATH", ""), "SystemRoot": os.environ.get("SystemRoot", "")})
+        ], text=True, encoding="utf-8", capture_output=True, check=False, timeout=30,
+            env=_minimal_probe_env())
+    except subprocess.TimeoutExpired as error:
+        detail = str(error.stderr or "<empty stderr>")[:2048]
+        logger.error(
+            "DSH peer resolution timed out with %s after 30 seconds: %s",
+            interpreter, detail,
+        )
+        raise RuntimeError("DSH peer resolver child process timed out after 30 seconds") from error
     except OSError as error:
         raise RuntimeError("DSH peer resolution requires the configured Node interpreter") from error
     if probe.returncode != 0:
-        detail = probe.stderr.strip()[:2048] or "<empty stderr>"
+        stderr = _bounded_stream(probe.stderr, "stderr")
+        stdout = _bounded_stream(probe.stdout, "stdout")
         logger.error(
-            "DSH peer resolution failed with %s (exit=%s): %s",
-            interpreter, probe.returncode, detail,
+            "DSH peer resolution child failed with %s (exit=%s): stderr=%s; stdout=%s",
+            interpreter, probe.returncode, stderr, stdout,
         )
-        raise RuntimeError("DSH peer dependencies are absent or incompatible with the configured Node interpreter")
+        _log_resolver_failure_diagnostics(interpreter, logger)
+        reason = ""
+        for line in (probe.stderr or "").splitlines():
+            if "Error:" in line:
+                reason = line.strip()[:300]
+                break
+        if not reason:
+            reason = (probe.stderr or "").strip().splitlines()[-1][:300] \
+                if (probe.stderr or "").strip() else ""
+        raise RuntimeError(
+            f"DSH peer resolver child process failed (exit={probe.returncode})"
+            + (f": {reason}" if reason else "")
+            + "; see worker logs for bounded process diagnostics"
+        )
     try:
         resolved_peers = json.loads(probe.stdout)
     except (json.JSONDecodeError, TypeError) as error:

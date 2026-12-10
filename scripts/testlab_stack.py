@@ -184,6 +184,9 @@ def reexec_in_project_runtime(argv: list[str] | None = None) -> None:
 LOG_DIR = REPO_ROOT / "logs"
 RUN_DIR = LOG_DIR / "pids"
 IS_WINDOWS = sys.platform == "win32"
+# 需要先优雅关闭再强杀的服务:后端 lifespan 收尾要落库释放宿主租约
+GRACEFUL_STOP_KEYS = frozenset({"backend_8200"})
+GRACEFUL_STOP_SECONDS = 12.0
 if __name__ == "__main__":
     reexec_in_project_runtime()
 
@@ -1414,12 +1417,38 @@ def wait_chrome_ready(service: Service, proc: subprocess.Popen, timeout: float) 
     raise RuntimeError(f"专用 Chrome 在 {timeout:g} 秒内未完成 CDP 就绪，查看 {service.log_file}")
 
 
+def send_ctrl_break(pid: int) -> bool:
+    """向 CREATE_NEW_PROCESS_GROUP 启动的子进程组发送 CTRL_BREAK。
+
+    uvicorn 捕获 SIGBREAK 后会走优雅关闭,lifespan 收尾会释放 API 用例生成宿主租约。
+    没有控制台(或进程组不匹配)时返回 False,由调用方回退到强制终止。
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        return bool(kernel32.GenerateConsoleCtrlEvent(1, pid))  # CTRL_BREAK_EVENT
+    except Exception:  # pragma: no cover - 平台/权限差异兜底
+        return False
+
+
 def terminate(service: Service, pid: int, timeout: float = 15.0) -> bool:
     # Match both the original service command and its port-specific listener.
     if pid_matches_service(service, pid) is not True:
         print(f"❌ 拒绝停止 PID {pid}: 进程身份未能与 {service.key}:{service.port} 核对")
         return False
     # pid_matches_service 已同时核对命令行与端口，重复占用检查会让 worker 无法重启。
+    if IS_WINDOWS and service.key in GRACEFUL_STOP_KEYS and pid_alive(pid) and send_ctrl_break(pid):
+        # 先给 lifespan 一个收尾窗口:后端关停钩子要释放 API 用例生成宿主租约,
+        # 直接 taskkill /F 会让租约挂到过期,紧接着的 restart 必然启动失败。
+        deadline = time.time() + min(timeout, GRACEFUL_STOP_SECONDS)
+        while time.time() < deadline:
+            if not pid_alive(pid):
+                return True
+            time.sleep(0.3)
+        print(f"… {service.name} 未在 {GRACEFUL_STOP_SECONDS:.0f}s 内优雅退出，转为强制终止")
     if IS_WINDOWS:
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"],
@@ -1874,6 +1903,8 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
     else:
         print("⚠️ 这是部分启动,不代表完整项目就绪(--only/--no-mcp)", flush=True)
 
+    ensure_bsk_daemon_best_effort(full_stack=full_stack)
+
     if args.foreground and launched:
         # A scoped supervisor contains only this invocation's children. Never
         # mix adopted old PIDs into its ownership set: their expected exit
@@ -1885,6 +1916,125 @@ def cmd_start_unlocked(args: argparse.Namespace) -> int:
         return follow([service for service, _pid in owned], owned)
 
     return 0
+
+
+# ---------------------------------------------------------------------------
+# BrowserSkill daemon ensure. The daemon is an external interactive-host
+# service (see scripts/hosted_testlab.py and api/v2/bsk_daemon.py): the
+# WorkBuddy sandbox Job Object reaps or rejects breakaway children, so only a
+# clean desktop tree may register its hosted task. This step is advisory
+# everywhere: an external browser service never adds to stack start failures.
+# ---------------------------------------------------------------------------
+
+BSK_DAEMON_GUIDANCE = "python scripts/hosted_testlab.py start daemon"
+
+
+def _workbuddy_sandbox_ancestor(max_depth: int = 16) -> bool | None:
+    """True: sandbox ancestor found; False: clean tree; None: undecidable.
+
+    An undecidable ancestry is treated as restricted by the caller, so a
+    daemon is never raised into a host that may reap it minutes later.
+    """
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        process = psutil.Process()
+        for _ in range(max_depth):
+            parent = process.parent()
+            if parent is None:
+                return False
+            name = (parent.name() or "").lower()
+            if "sandbox-cli" in name or "sandbox-center" in name:
+                return True
+            process = parent
+        return False
+    except Exception:  # NoSuchProcess / AccessDenied / ZombieProcess
+        return None
+
+
+def _bsk_daemon_alive() -> bool | None:
+    """Structured daemon liveness; None means the probe itself cannot decide."""
+    import asyncio
+
+    from deeptutor.testlab_backend.api.v2.bsk_daemon import read_browserskill_status
+
+    try:
+        return asyncio.run(read_browserskill_status()).alive
+    except Exception:  # probe infrastructure failure is not daemon evidence
+        return None
+
+
+def ensure_bsk_daemon_best_effort(*, full_stack: bool) -> bool:
+    """Best-effort BrowserSkill daemon ensure at the end of a full start.
+
+    Returns True only when a live daemon is confirmed after this step. Every
+    other outcome is printed inline and never escalates into stack failures.
+    """
+    if not full_stack:
+        return False
+    alive = _bsk_daemon_alive()
+    if alive is True:
+        print("  ✅ BrowserSkill daemon 已在运行（复用现有实例，不重启浏览器服务）", flush=True)
+        return True
+    if alive is None:
+        print(
+            "  ⚠️ BrowserSkill daemon 状态不可确认；不自动启动或停止浏览器服务。"
+            f"如需单跑，请在独立 PowerShell 执行: {BSK_DAEMON_GUIDANCE}",
+            flush=True,
+        )
+        return False
+    restricted = _workbuddy_sandbox_ancestor()
+    if restricted is not False:
+        reason = (
+            "WorkBuddy 沙箱 Job 会收割其后代" if restricted
+            else "当前宿主树不可判定（按受限处理）"
+        )
+        print(
+            f"  ⚠️ BrowserSkill daemon 未运行；{reason}，本启动器不代拉。"
+            f"请在独立 PowerShell 执行: {BSK_DAEMON_GUIDANCE}",
+            flush=True,
+        )
+        return False
+    print("  ▶ BrowserSkill daemon 未运行，经交互宿主注册拉起（ON_DEMAND，非开机自启）…", flush=True)
+    command = source_python_command(REPO_ROOT, [
+        str(REPO_ROOT / "scripts" / "hosted_testlab.py"), "start", "daemon",
+    ])
+    try:
+        out = subprocess.run(
+            command, cwd=REPO_ROOT, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=150, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(
+            f"  ⚠️ BrowserSkill daemon 宿主注册未完成（{type(exc).__name__}: {exc}）；"
+            f"请独立 PowerShell 执行: {BSK_DAEMON_GUIDANCE}",
+            flush=True,
+        )
+        return False
+    for line in (out.stdout or "").splitlines() + (out.stderr or "").splitlines():
+        if line.strip():
+            print(f"    {line}", flush=True)
+    if out.returncode not in (0,):
+        print(
+            f"  ⚠️ BrowserSkill daemon 宿主注册返回 rc={out.returncode}；"
+            f"按提示处理后可用 {BSK_DAEMON_GUIDANCE} 重试；应用栈启动不受影响",
+            flush=True,
+        )
+        return False
+    for _ in range(30):
+        confirmed = _bsk_daemon_alive()
+        if confirmed is True:
+            print("  ✅ BrowserSkill daemon 已由交互宿主拉起并就绪", flush=True)
+            return True
+        time.sleep(1.0)
+    print(
+        "  ⚠️ daemon 宿主已注册但 30 秒内未确认就绪；"
+        "请稍后状态查询或查看 data/browser-skill-control 与 hosted-daemon 日志",
+        flush=True,
+    )
+    return False
 
 
 def _active_launch_records(launched: list[tuple[Service, int]]) -> list[tuple[Service, int]]:
